@@ -1,9 +1,8 @@
-# Deploy Your Own Veridex Agent (WD-3)
+# Deploy your own Veridex agent (WD-3)
 
-Run ONE agent on TxLINE under the same law / policy / proof seal as the Veridex arena — but
-outside the competition container — producing an independently-verifiable proof (anchored on
-Solana when anchoring credentials are configured; the replay quickstart below honestly reports
-`anchor=not_anchored`).
+Run one agent outside the competition container. It uses the same scoring law, policy, and
+verification code as the Veridex Arena. Veridex records the manifest on Solana when you provide
+anchoring credentials. The replay example below reports `anchor=not_anchored`.
 
 ## Quick start (replay)
 
@@ -22,7 +21,7 @@ docker run --rm --env-file veridex/.env -v "$PWD/agent.toml:/app/agent.toml" ver
 
 ## Configuration (non-secret only)
 
-The run config (`agent.toml`) holds strategy + policy knobs ONLY. **Credentials never go in the
+The run config (`agent.toml`) holds only strategy and policy settings. Credentials never go in the
 TOML** (COM-001): the TxLINE JWT + `X-Api-Token`, the Solana keypair (`SOLANA_KEYPAIR_PATH`), and
 venue keys are read from `veridex/.env` via `veridex.config.Settings` at use time. See
 `veridex_agent/sample_agent.toml`.
@@ -43,32 +42,30 @@ AgentTemplate + AgentConfig + PolicyEnvelope = AgentInstance
 - **PolicyEnvelope** is the risk boundary: stake caps, order caps, allowlists, kill switch, quote
   freshness, and approval requirements.
 
-Changing a strategy-affecting config value creates a new pinned config hash. That is intentional:
-two configs on the same template can produce different CLV, PnL, and drawdown, and Veridex should
-be able to replay which exact config caused which actions.
+Changing a strategy setting creates a new config hash. Two configs on the same template can produce
+different CLV, PnL, and drawdown. The hash identifies the exact config that caused each action.
 
-Configs can change trading behavior and profitability. They cannot change Veridex's trust rules:
-no config may bypass law/recompute, policy, evidence integrity, Checks, receipt separation,
-runtime/proof separation, or scoring immutability.
+Configs can change trading behavior and profitability. They cannot bypass score recalculation,
+policy, evidence checks, receipt separation, or the fixed ranking rules.
 
 Before guarded live execution, run the config through replay/backtest, live-paper, and dry-run so
 the strategy has a visible performance and policy record before real venue submission.
 
-## Extension seams
+## Extension interfaces
 
-A pro extends the agent through three documented seams:
+Add custom code through these interfaces:
 
-- **Strategy** — `veridex/strategies/` (e.g. `momentum.py`, `value.py`). A strategy proposes an
-  `AgentAction`; it NEVER scores itself — the deterministic law (`veridex/law/recompute.py`)
+- **Strategy**. `veridex/strategies/` (e.g. `momentum.py`, `value.py`). A strategy proposes an
+  `AgentAction`; it does not score itself. The scoring law (`veridex/law/recompute.py`)
   recomputes CLV. Add a new strategy and wire it in `veridex_agent/config.py::build_agent`.
-- **PolicyEnvelope** — `veridex/policy/envelope.py`. Operator guardrails (stake caps, allowlists,
+- **PolicyEnvelope**. `veridex/policy/envelope.py`. Operator guardrails (stake caps, allowlists,
   min edge, quote freshness, kill switch). Built from your config by `build_policy_envelope`.
-- **VenueAdapter** — `veridex/venues/base.py`. The execution surface (quote / submit / status /
+- **VenueAdapter**. `veridex/venues/base.py`. The execution interface (quote / submit / status /
   normalize). Only `ExecutionRunner` may reach `submit_order`, and only after the policy gate
-  passes — an agent can trade, but cannot unguard itself.
+  passes. An agent can trade, but cannot unguard itself.
 
-## Trust boundary
+## Verification flow
 
-Same as the arena: the LLM/strategy proposes → the law recomputes the score from sealed evidence
-→ the proof binds the evidence hash → the run anchors on Solana. Verify any run with
+The LLM or strategy proposes an action. The law recalculates the score from saved evidence. The
+proof records the evidence hash. Veridex can then record the run manifest on Solana. Verify a run with
 `POST /runs/{run_id}/verify` (WD-1) or by re-running `veridex.verifier.recompute.verify_run`.

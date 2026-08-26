@@ -1,22 +1,21 @@
-# Judge quickstart — run the demo, verify the proof
+# Judge quickstart: run the demo, verify the proof
 
-This is the exact path from a **clean machine** to a **verifiable proof**, in about two minutes.
+These steps take a new machine to a verifiable proof in about two minutes.
 Everything below runs **offline and deterministic** by default: no live network, no real-money
 orders, no wallet, no secrets. You will run one command, then open a URL that **recomputes** the
-result from sealed evidence — you verify the winner instead of trusting a screenshot.
+result from saved evidence. You can compare the calculation with the displayed winner.
 
 What you will see:
 
-- The flagship agent **Sharp Momentum v2** replayed through the *same* incremental core the live
-  loop uses, scored on **closing-line value (CLV)** into an honest report.
-- A `demo_manifest.json` listing each sealed run's `run_id` and its `/runs/{run_id}/verify` URL.
-- A **Verify** endpoint that re-runs the deterministic law over the sealed event log and returns a
-  per-check verdict — tamper with one sealed byte and the proof goes red.
+- **Sharp Momentum v2** replayed through the same runtime used for live data and scored on
+  **closing-line value (CLV)**.
+- A `demo_manifest.json` file with each run's `run_id` and `/runs/{run_id}/verify` URL.
+- A **Verify** endpoint that runs the scoring law again over the saved event log. A changed event
+  causes a failed check.
 
-Honest by construction: the offline demo is labelled **Backtest** over **synthetic illustrative**
-odds (banked in the shipped pack), and that provenance rides inline with every CLV number. It is
-**not** a live run, **not** real money, and **not** a fabricated result. The default pack ships
-*synthetic illustrative* odds (see the last section); the run over them is a genuine sealed proof.
+The offline demo has the label **Backtest** and uses **synthetic illustrative** odds from the
+included pack. Each CLV value carries that source label. The run uses no live data, wallet, or
+real-money order. The verification is real, but the input odds are illustrative.
 
 ---
 
@@ -49,7 +48,7 @@ pip install -e ".[api]"                    # base engine + the read/verify API (
 python scripts/demo_phase2d.py
 ```
 
-This replays the banked ReplayPack that ships with the repo, produces two **real sealed runs**, and
+This replays the included ReplayPack, produces two saved runs, and
 writes `demo_manifest.json` to the repo root. It prints a summary like:
 
 ```
@@ -68,12 +67,12 @@ mode labels are HONEST — a Backtest over SYNTHETIC illustrative odds, never 'L
              verify → /runs/paper_cd7e0daa53a0/verify
 ```
 
-- **`backtest`** — the flagship Sharp Momentum v2 scored against the pack's reconstructed pre-match
+- **`backtest`**. Sharp Momentum v2 scored against the pack's reconstructed pre-match
   close. `avg_clv` is the mean closing-line value in basis points; `sample` is the number of scored
   decisions; the confidence tier reflects the sample size.
-- **`paper`** — the same flagship through the standalone **paper** lane: **proof-only, no venue
-  orders**. On a replay source this too honestly reads *Backtest* — the `kind` names the lane, the
-  mode label names the source × execution honesty.
+- **`paper`**. The same strategy through the standalone **paper** path, with no venue orders.
+  A replay source gives this run the *Backtest* label. The `kind` field names the execution path.
+  The mode label names the data source and execution mode.
 
 The run ids are **deterministic** (pinned from the pack's content hash), so re-running produces the
 same ids and the same numbers.
@@ -95,38 +94,37 @@ curl -X POST http://localhost:8080/runs/bt_cd7e0daa53a0_wc_demo/verify
 ```
 
 The response re-derives the score root, recomputes the sealed evidence hash, and rebuilds the run
-manifest — so `verified: true` means the numbers were **independently reproduced from the sealed
+manifest. So `verified: true` means the numbers were **independently reproduced from the sealed
 event log**, not asserted. This is the same `/runs/{id}/verify` path an arena run uses; the frontend
 never re-implements the law, it renders this verdict.
 
 Press `Ctrl-C` to stop the server.
 
-## 5. What honesty looks like here
+## 5. How the demo labels its limits
 
-- **Mode labels never overclaim.** A replay/paper run is a **Backtest** — never "Live", never
-  "Dry Run", never a real-money order. The label ladder is total: an unmapped source × execution
-  pair raises rather than mislabelling.
-- **`real_executable_edge_bps` is `null`** on the paper/replay path — there is no live venue fill to
+- A replay with paper execution has the **Backtest** label. It does not use the "Live" or
+  "Dry Run" labels. An unknown source and execution pair causes an error.
+- **`real_executable_edge_bps` is `null`** on the paper/replay path. There is no live venue fill to
   claim, so the report says so explicitly instead of implying one.
-- **A number never travels without its provenance.** Every CLV number carries its data provenance in
-  the same place: the pack self-declares `synthetic: true`, each manifest run entry carries
+- Every CLV number carries its data source in the same record. The pack declares `synthetic: true`,
+  and each manifest run entry carries
   `data_provenance` / `synthetic_data` / an inline `clv_caveat` next to `avg_clv_bps`, and the
   console prints the caveat in the CLV block. So the `+626.5 bps` demonstrates the sealed-CLV
-  *pipeline* over illustrative odds — it is **not** a claim of real strategy edge. Point `--pack` at
-  a real captured pack (below) and the synthetic caveat honestly drops away.
-- **The proof is the product.** `verified: true` is a recomputation, not a checkmark image.
+  calculation over illustrative odds. It does not show real strategy edge. Point `--pack` at
+  a captured pack to use captured odds.
+- `verified: true` means the endpoint recalculated the result. It is not a static status icon.
 
 ## 6. Running against a real captured pack (operator, optional)
 
-The default `demo_pack` contains **synthetic illustrative** odds — chosen to exhibit the sharp,
-sustained repricing Sharp Momentum v2 is built to catch. The run over it is a genuine sealed proof,
-but the *odds themselves* are illustrative, not captured market history.
+The default `demo_pack` contains **synthetic illustrative** odds chosen to include the sustained
+price movement that Sharp Momentum v2 detects. The endpoint verifies the run, but the odds are not
+captured market history.
 
-To produce a **real-odds** artifact, point the demo at a real captured ReplayPack (recorded live,
-then converted with the recorder/pack tooling — a read-only odds capture, no orders):
+To produce a result from captured odds, point the demo at a captured ReplayPack. Recording odds is
+read-only and does not place orders:
 
 ```bash
 python scripts/demo_phase2d.py --pack /path/to/captured_pack --fixture-id <FIXTURE_ID> --serve
 ```
 
-Everything else is identical: real sealed runs, honest labels, verifiable URLs.
+All other steps stay the same.

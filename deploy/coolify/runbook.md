@@ -1,11 +1,9 @@
-# Veridex Arena — Coolify Deployment Runbook (D-0 static scaffold)
+# Veridex Arena: Coolify deployment runbook
 
-Authoritative operator guide for packaging veridex-arena on **VPS +
-Coolify + Postgres**. Authored at Wave 0 (D-0), BEFORE any app
-dependency, so deployment is a contract the implementation must meet —
-never an afterthought. Discipline modeled on
+This guide shows an operator how to deploy Veridex Arena on a **VPS,
+Coolify, and Postgres**. It was written at D-0 before app dependencies. Its section order follows
 `agent-rank/scripts/v2_infra.md` (structure only; every hostname,
-domain, and credential below is a **placeholder** — D-0 performs NO
+domain, and credential below is a **placeholder**. D-0 performs NO
 real DNS mutation, NO live Coolify changes, NO deploys).
 
 > **Status note.** Repo-owned assets in this pass: `compose.coolify.yml`
@@ -43,20 +41,19 @@ One Coolify project on a single VPS:
 ```
 
 Boundaries:
-- **AgentOS is mounted IN api-runtime per II-4** — it is NOT a separate
+- **AgentOS is mounted IN api-runtime per II-4**. It is NOT a separate
   container or service. One process tree serves API + agent runtime.
-- **web → api-runtime** over the public API domain (browser calls) —
-  client wiring is I-5/Frontend scope, not D-0.
+- **web → api-runtime** over the public API domain (browser calls).   client wiring is I-5/Frontend scope, not D-0.
 - **api-runtime → postgres** over the Coolify private network only.
 - **postgres** is never publicly exposed and never gets a domain.
 
-## 2. Service inventory (single source of truth)
+## 2. Service list
 
 | Service | Image source | Container port | Domain | Persistent storage |
 |---|---|---|---|---|
 | `web` | `apps/web/Dockerfile` (this repo) | `3000` | `arena.veridex.example` (placeholder) | none |
-| `api-runtime` | `Dockerfile.api` — **I-5-owned placeholder**, wired at D-1 | `8000` | `api.veridex.example` (placeholder) | `wal-spool`, `replay-capture`, curated packs (ro) |
-| `postgres` | `postgres:16.6-alpine` (pinned official) | `5432` (private only) | none — internal | `postgres-data` |
+| `api-runtime` | `Dockerfile.api`. **I-5-owned placeholder**, wired at D-1 | `8000` | `api.veridex.example` (placeholder) | `wal-spool`, `replay-capture`, curated packs (ro) |
+| `postgres` | `postgres:16.6-alpine` (pinned official) | `5432` (private only) | none. Internal | `postgres-data` |
 
 Named volumes (declared in `compose.coolify.yml`):
 
@@ -73,7 +70,7 @@ curated root via `REPLAY_PACK_ROOT` (value injected at D-1).
 
 ## 3. VPS provisioning (operator step)
 
-1. Order an Ubuntu 22.04 VPS — minimum 4 GB RAM, 2 vCPU, 50 GB SSD.
+1. Order an Ubuntu 22.04 VPS. Minimum 4 GB RAM, 2 vCPU, 50 GB SSD.
 2. SSH key-only login; disable password login in `/etc/ssh/sshd_config`.
 3. `apt update && apt upgrade -y`.
 4. Install Docker: `curl -fsSL https://get.docker.com | bash`.
@@ -89,43 +86,43 @@ curated root via `REPLAY_PACK_ROOT` (value injected at D-1).
 8. Verify: `docker ps`, `docker compose version`, Coolify dashboard
    responds.
 
-> Repo cannot do this step — VPS account + SSH access required.
+> Repo cannot do this step. VPS account + SSH access required.
 
 ## 4. Coolify project + services (operator step)
 
 In the Coolify dashboard:
 
 1. **Create project** `veridex-arena`.
-2. **Add postgres** — managed PostgreSQL (pin image `postgres:16.6-alpine`
+2. **Add postgres**. Managed PostgreSQL (pin image `postgres:16.6-alpine`
    or Coolify's matching managed version) with persistent volume
    `postgres-data`. No domain. Copy the connection string into the
    api-runtime service's `DATABASE_URL` secret (D-1).
 3. **Add api-runtime** (Application → Dockerfile build pack):
    - Git repository + branch: this repo.
-   - **Base Directory**: `/` (repo root) — `Dockerfile.api` copies the
+   - **Base Directory**: `/` (repo root). `Dockerfile.api` copies the
      `veridex` package, so the build root must be the repo root.
    - **Dockerfile Location**: `Dockerfile.api` (**I-5-owned; exists
-     only after D-1 wiring — do not create this service before then**).
+     only after D-1 wiring. Do not create this service before then**).
    - **Ports Exposes**: `8000`.
    - Attach volumes `wal-spool`, `replay-capture`, and the read-only
      curated-pack host path per §2.
-   - Health check: path + interval wired at D-1 (structural note only).
+   - Health check: path and interval are connected at D-1.
 4. **Add web** (Application → Dockerfile build pack):
-   - **Base Directory**: `/apps/web` — the web build context is the app
+   - **Base Directory**: `/apps/web`. The web build context is the app
      dir itself, so `apps/web/.dockerignore` governs it.
    - **Dockerfile Location**: `Dockerfile`.
    - **Ports Exposes**: `3000`.
 5. **Auto-deploy**: on push to the release branch (operator choice).
 
-> Repo cannot do this step — Coolify dashboard access required.
+> Repo cannot do this step. Coolify dashboard access required.
 
-## 5. Domains, DNS, HTTPS (operator step — placeholders only)
+## 5. Domains, DNS, HTTPS (operator step: placeholders only)
 
 Coolify ships Traefik; certificates are Let's Encrypt, automatic.
 
 1. A record `arena.veridex.example` → VPS IP; attach to `web`.
 2. A record `api.veridex.example` → VPS IP; attach to `api-runtime`.
-3. `postgres` gets **no domain** — private network only.
+3. `postgres` gets **no domain**. Private network only.
 4. Verify after D-1 wiring:
    ```bash
    curl -v https://arena.veridex.example
@@ -144,7 +141,7 @@ Coolify ships Traefik; certificates are Let's Encrypt, automatic.
   mapped ports/domains stay private and are reachable from sibling
   services by service name.
 
-## 7. Env ownership (names only — NO values in git, ever)
+## 7. Environment variable ownership
 
 Each service receives ONLY the env vars it owns. Values are injected
 via Coolify secrets at **D-1** (with `:?` required-var guards in
@@ -154,12 +151,12 @@ Full secret/config inventory: `deploy/coolify/provisioning-inventory.md`.
 | Service | Owns (names only) |
 |---|---|
 | `api-runtime` | `DATABASE_URL` (secret), `WAL_DIR`, `REPLAY_PACK_ROOT`, venue/provider API keys (secrets; enumerated in the inventory doc), runtime config |
-| `web` | `NEXT_PUBLIC_*` build-time args (non-secret by definition — anything `NEXT_PUBLIC_` is shipped to browsers) |
+| `web` | `NEXT_PUBLIC_*` build-time args (non-secret by definition. Anything `NEXT_PUBLIC_` is shipped to browsers) |
 | `postgres` | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` (secrets) |
 
 Rules:
 - Secrets live ONLY in Coolify's secret store. Never in compose, never
-  in Dockerfiles, never in git.
+  in Dockerfiles, and never in Git.
 - `.dockerignore` (root and `apps/web/`) excludes `**/*.pem`,
   `**/*.key`, wallet/keypair material, and env files from every build
   context, so a built image contains none even if a secret file strays
@@ -168,15 +165,14 @@ Rules:
 ## 8. Migrations / DB init
 
 - Postgres starts empty; schema initialization/migrations run from
-  api-runtime at startup or via an operator-run one-shot command —
-  the mechanism is wired at **D-1** (structural placeholder here).
+  api-runtime at startup or through an operator-run one-shot command. D-1 defines the mechanism.
 - Never bake schema or seed data into the postgres image.
 
 ## 9. Health checks
 
 - Wiring (paths, intervals, compose `healthcheck:` blocks and Coolify
   health-check config) is **D-1** scope.
-- Structural intent: `api-runtime` exposes an HTTP health path checked
+- Required behavior: `api-runtime` exposes an HTTP health path checked
   by Coolify; `web` uses its root path; `postgres` uses Coolify's
   managed-DB checks.
 
@@ -186,13 +182,12 @@ Rules:
    7-day retention.
 2. Drill once before demo: restore the latest snapshot into a fresh
    Postgres container, read a sample row back.
-3. `wal-spool` and `replay-capture` are durability surfaces — never
+3. `wal-spool` and `replay-capture` store saved data. Never
    mount them `tmpfs`, never bind them to ephemeral paths.
 
 ## 11. Post-deploy smoke verification (III-1)
 
-`scripts/smoke_public.sh` is the operator-run acceptance instrument for a
-LIVE deploy (or a local boot). It is read-only except for one idempotent,
+`scripts/smoke_public.sh` checks a live deployment or a local startup. It is read-only except for one repeatable,
 unauthenticated write (`POST /demo/run`, an offline deterministic demo
 competition) and never reads or prints a bearer token.
 
@@ -205,7 +200,7 @@ spool + ReplayPack catalog), the deploy-auth fail-closed boundary (an
 unauthenticated control-plane write must be 401), and that a replay-mode
 run is reachable with no operator help (the judge cold-hit path).
 
-**AC-13 restart-durability** (I-4/AC-13 — the WAL-spool → Postgres path
+**AC-13 restart-durability** (I-4/AC-13. The WAL-spool → Postgres path
 keeping the durable run store intact across a restart) is a separate
 BINARY GATE, run explicitly around a restart:
 
@@ -215,21 +210,21 @@ BINARY GATE, run explicitly around a restart:
 ./scripts/smoke_public.sh --ac13-post    # re-queries the SAME run_id; MET or UNMET
 ```
 
-`AC13 UNMET` means the durable run was lost across the restart — check
+`AC13 UNMET` means the durable run was lost across the restart. Check
 that `DATABASE_URL` (not an in-memory fallback) and the `wal-spool`
 volume (§2) are actually wired on the deployed service, not just present
 in this runbook. See the script header for the exact routes and rationale.
 
 Trust boundary: `AC13_MET` is only as strong as the restart it was run
-around — a no-op `RESTART_CMD` (or an operator restart that didn't
+around. A no-op `RESTART_CMD` (or an operator restart that didn't
 actually happen) reports MET without proving anything, since the script
 has no process-uptime endpoint to verify the restart itself occurred.
 Prefer `--ac13-pre` / `--ac13-post` around a restart you have verified.
 
-## 12. Negative scope (what D-0 does NOT do)
+## 12. Work outside D-0
 
-- NO `Dockerfile.api` — I-5-owned; D-1 wires it (graph: D-0 + I-5 → D-1 → II-11).
-- NO env values, no `:?` guards, no healthchecks, no db-init — D-1.
+- NO `Dockerfile.api`. I-5-owned; D-1 wires it (graph: D-0 + I-5 → D-1 → II-11).
+- NO env values, no `:?` guards, no healthchecks, no db-init. D-1.
 - NO real DNS mutation, no live Coolify changes, no deploys, no
   production credentials.
 - NO app wiring (`apps/web` API/WS clients are I-5/Frontend scope).

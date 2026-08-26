@@ -3,11 +3,11 @@
 Code vendored verbatim (or with only import-path rewrites) from external open-source projects,
 kept out of the `pip` dependency graph as a package so it can be reviewed and pinned in-repo.
 
-## `polymarket_clob/` — Polymarket CLOB client (REQ-2D-201)
+## `polymarket_clob/`: Polymarket CLOB client (REQ-2D-201)
 
 - **Source:** a self-contained, pure-Python, MIT-licensed Polymarket CLOB client distribution.
 - **Copy date:** 2026-07-02
-- **License:** MIT (Polymarket, 2022) — reproduced verbatim in `client.py`.
+- **License:** MIT (Polymarket, 2022). The license appears verbatim in `client.py`.
 
 ### File mapping (upstream -> vendored)
 
@@ -21,7 +21,7 @@ kept out of the `pip` dependency graph as a package so it can be reviewed and pi
 
 ### Local modifications
 
-**Import-path rewrites ONLY** — no logic changes. Every upstream-namespace import was rewritten to
+Only the import paths changed. The logic did not change. Every upstream namespace import now uses
 the vendored namespace:
 
 - the upstream `standards.markets` module, aliased `as markets` -> local
@@ -34,15 +34,15 @@ the vendored namespace:
 is verbatim from upstream; `throttler/exceptions.py` is byte-identical, and `markets.py` differs
 only by trailing-whitespace normalization (a `diff -w` against upstream is clean).
 
-(`tests/test_vendor_imports.py` enforces the rewrite hygiene: no dangling upstream-namespace import
+(`tests/test_vendor_imports.py` checks that no upstream namespace import
 may survive anywhere under `veridex/`.)
 
 ### Import safety
 
 Importing `polymarket_clob.client` (`LOB`, `Polymarket`) requires no credentials and makes no
-network calls — the `Polymarket.__init__` constructs a signer and HTTP clients but does not
+network calls. `Polymarket.__init__` constructs a signer and HTTP clients but does not
 call out. `LOB` and the pricing helpers depend only on `numpy`; `Polymarket` (auth, order
-signing) additionally needs `eth_account`, `eth_utils`, `py_order_utils`, and
+signing) also needs `eth_account`, `eth_utils`, `py_order_utils`, and
 `poly_eip712_structs`. These are declared under the `polymarket` extra in `pyproject.toml`, not
 in the base dependency set.
 

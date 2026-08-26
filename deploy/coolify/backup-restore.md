@@ -1,13 +1,12 @@
-# Veridex Arena — Backup & Restore (D-1)
+# Veridex Arena: backup and restore
 
-Operator guide for backing up and restoring the durable state of the deployed stack, plus the
-repeatable **restore drill** that proves a backup is restorable *before* the demo depends on it.
-Pairs with `runbook.md` §10. Everything below is a LOCAL/operator procedure — this repo performs no
-production DNS/VPS/credential mutation.
+This guide shows an operator how to back up and restore saved deployment data. It also gives a
+repeatable restore test. Run this test before the demo. See section 10 of `runbook.md`. These commands
+do not change production DNS, VPS settings, or credentials.
 
-## Durability surfaces
+## Saved data
 
-| Surface | What lives there | Volume | Loss = |
+| Store | Data | Volume | Result if lost |
 |---|---|---|---|
 | Postgres | runs, competitions, event log, execution records, deployment attempts, **`runtime_events`** (Veridex runtime-event/OPS spool) | `postgres-data` | the proof record + Agent-Ops history |
 | WAL spool | I-4 crash-safe Agent-Ops WAL (`WAL_DIR=/data/wal`) | `wal-spool` | in-flight ops events not yet committed (AC-13) |
@@ -26,8 +25,8 @@ mount them `tmpfs`; never bind them to ephemeral paths.
 
    Custom format (`-Fc`) is compressed and works with selective `pg_restore`.
 
-2. The `wal-spool` and `replay-capture` volumes are durable by construction (named volumes). Snapshot
-   them with your VPS/Coolify volume-backup mechanism if you want point-in-time capture history;
+2. The code uses named volumes for `wal-spool` and `replay-capture`. Snapshot them with your
+   VPS or Coolify volume-backup method if you need point-in-time capture history;
    Postgres is the authoritative proof record, so the DB dump is the primary backup.
 
 ## Restore
@@ -42,10 +41,10 @@ pg_restore -h "$PGHOST" -U "$PGUSER" -d veridex_restored /backups/veridex-YYYY-M
 
 ## Restore drill (run once before the demo)
 
-`scripts/restore_drill.sh` is the automated, self-contained proof that a backup round-trips:
-seed a known row → `pg_dump -Fc` → `pg_restore -l` **dry-run** (validates the archive TOC without
-mutating anything) → restore into a **fresh** database → read the sample row back → drop the scratch
-database. It reads standard libpq env (`PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE`, falling back to
+`scripts/restore_drill.sh` runs the complete restore test. It adds a known row, creates a backup,
+checks the backup table of contents without changing data, restores a new database, reads the row,
+and drops the temporary database. It reads standard libpq environment variables
+(`PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE`) and falls back to
 `POSTGRES_*`).
 
 Run it inside the pinned Postgres container (which carries `pg_dump`/`pg_restore`/`psql`):
@@ -61,9 +60,8 @@ Success prints `RESTORE_DRILL_OK: sample row read back from fresh restore: <note
 
 ## Readiness after restore
 
-After a restore, confirm the stack is serving with the deployment readiness probe (deeper than
-`/healthz` liveness — it checks the durable Veridex deps: Postgres + the runtime-event/OPS spool + the
-ReplayPack catalog; the surface-only AgentOS in-memory store is disclosed but non-gating):
+After a restore, use the deployment readiness check. `/readyz` checks Postgres, the runtime-event
+spool, and the ReplayPack catalog. The in-memory AgentOS store does not control readiness.
 
 ```sh
 curl -fsS http://<host>:8000/readyz    # 200 {"ready": true, ...}; 503 fail-closed if any is down

@@ -1,18 +1,18 @@
-# Veridex FAQ
+# Veridex frequently asked questions
 
-Short answers to the product and trust-boundary questions that keep coming up while building Veridex.
+Short answers about the product, scoring, verification, and execution controls.
 
 ## Is Veridex an eval platform or an agent product?
 
-Veridex is an autonomous TxLINE agent arena, not a generic eval platform.
+Veridex runs and compares trading agents on TxLINE data. It is not a general model-evaluation tool.
 
-Agents run strategies on live or replayed TxLINE markets. The proof, checks, and leaderboard exist to make each agent's performance credible. That keeps the product aligned with the TxLINE Agents track: a running agent/tool that ingests TxLINE feeds, executes a defined strategy, and is robust enough for a production trading context.
+Agents run strategies on live or replayed TxLINE markets. Separate code recalculates their scores and checks the saved evidence. The product reads TxLINE feeds, runs a defined strategy, and applies the safety checks needed for trading operations.
 
 ## What role does the agent play in a strategy?
 
-The agent is the strategy brain and decision proposer.
+The agent chooses and proposes a trading action.
 
-It can read TxLINE state, inspect allowed context, call approved tools, choose a strategy archetype, emit a constrained `AgentAction`, and explain its rationale. Examples include value-vs-venue, stale-line/momentum, contrarian, arb/spread, and market-making/QuoteGuard strategies.
+It can read TxLINE state, inspect allowed context, call approved tools, choose a strategy type, emit a constrained `AgentAction`, and explain its reason. Examples include value-vs-venue, stale-line, momentum, contrarian, spread, and market-making strategies.
 
 The agent does not grade itself. It should not be the authority for CLV, executable edge, score rows, policy approval, proof checks, leaderboard rank, settlement, or payout.
 
@@ -45,7 +45,7 @@ Because each layer catches a different failure mode:
 | Policy | Allows, denies, or pauses execution under risk limits | Good signal becomes unsafe trade |
 | Proof | Produces public, tamper-evident receipts/checks | Dashboard numbers become trust-me screenshots |
 
-This is not over-engineering as long as each layer stays small. The core loop is:
+Each part has one job:
 
 ```text
 Agent proposes action
@@ -54,7 +54,7 @@ Policy allows or denies execution
 Proof card shows the trail
 ```
 
-## What part of the agentic flow is deterministic and backtestable?
+## Which parts produce the same result when replayed?
 
 The deterministic/backtestable path is the part Veridex controls and can replay:
 
@@ -73,9 +73,9 @@ LLM proposals are not treated as strictly deterministic, even with low temperatu
 
 `verified` means the action was produced by an LLM or external runtime, then sealed, recomputed, policy-checked, and proof-checked. The run can be verified from evidence, but the LLM is not trusted to reproduce byte-identical behavior.
 
-`partial` means the run was sealed and recomputed, but its proof is incomplete (a required check is `pending`/`not_applicable`, or evidence is missing). A `partial` run is still shown for transparency, but it is **not eligible** for ranking — eligibility requires `reproducible` or `verified` (see `derive.isEligible`). `partial` is the third value of the shipped `ProofMode` enum (`reproducible | verified | partial`), and it is what drives the NOT-ELIGIBLE state on the leaderboard.
+`partial` means the run was sealed and recomputed, but its proof is incomplete (a required check is `pending`/`not_applicable`, or evidence is missing). A `partial` run is still shown for transparency, but it is **not eligible** for ranking. Eligibility requires `reproducible` or `verified` (see `derive.isEligible`). `partial` is the third value of the shipped `ProofMode` enum (`reproducible | verified | partial`), and it is what drives the NOT-ELIGIBLE state on the leaderboard.
 
-This distinction is a feature. It lets Veridex support intelligent agents without pretending LLMs are deterministic scoring engines.
+This distinction lets Veridex record LLM actions without claiming that an LLM will produce the same bytes on every run.
 
 ## If agents use tools, are those tools backtestable?
 
@@ -90,13 +90,14 @@ Only if the tool outputs are deterministic or recorded.
 
 Rule: if a tool output affects a scored decision, that output must be sealed as decision evidence. Runtime telemetry such as latency, tokens, retries, or traces stays in the ops channel and never enters the evidence hash.
 
-## Do agentic tools make a strategy probabilistic?
+## Do tools make a strategy non-deterministic?
 
 Not automatically. It depends on the agent and tool class.
 
 Deterministic code agent plus deterministic or replay-recorded tools can remain `reproducible`.
 
-LLM agent plus tools should generally be tagged `verified`, not `reproducible`. The agent can still be autonomous and useful; Veridex simply proves its recorded actions instead of trusting model reruns.
+An LLM agent that uses tools should usually be tagged `verified`, not `reproducible`. Veridex
+checks the recorded actions instead of assuming that another model run will produce the same result.
 
 Unrecorded tools are not acceptable for scored runs because they can introduce hidden, unreplayable inputs.
 
@@ -108,9 +109,9 @@ Separate the data source from the execution mode.
 |---|---:|---:|---:|---|
 | Replay | Play recorded TxLINE ticks in order | No | No by default | Recreate a market window |
 | Backtest | Replay plus scoring, checks, and leaderboard | No | No by default | Compare strategy performance before deployment |
-| Paper | Agent acts, but no execution lane submits anything | Maybe | No | Strategy evaluation only |
+| Paper | Agent acts, but no execution path submits anything | Maybe | No | Strategy evaluation only |
 | Dry run | Full policy/execution lifecycle with simulated receipt | Maybe | No | Test production flow safely |
-| Live | Consume current TxLINE feed | Yes | Depends on execution mode | Show autonomous operation now |
+| Live | Consume current TxLINE feed | Yes | Depends on execution mode | Process current data |
 | Live guarded | Real venue submit under policy, auth, caps, and kill switch | Yes | Yes | Production/live-money mode |
 
 Implementation should compose two fields:
@@ -163,11 +164,11 @@ clv = closing TxLINE probability - entry TxLINE probability
 
 Edge gates action. CLV ranks performance.
 
-## What strategy should Veridex build first?
+## Why did Veridex start with fair-value dislocation?
 
-A strong first strategy is **fair-value dislocation**, not a deep sports prediction model. (It is one strategy among several — the product center is the provable Arena and trust core, not any single strategy.)
+Veridex started with **fair-value dislocation**. This strategy compares two market prices instead of trying to predict a match result. It is one strategy in the Arena.
 
-The agent should compare TxLINE de-margined consensus fair value against an executable venue price:
+The agent compares TxLINE de-margined consensus fair value with an executable venue price:
 
 ```text
 executable_edge = txline_fair_probability * venue_decimal_odds - 1
@@ -175,9 +176,9 @@ executable_edge = txline_fair_probability * venue_decimal_odds - 1
 
 If the edge clears threshold and policy allows it, the agent can propose an action. Later, Veridex proves whether the action beat the close with CLV.
 
-Reason: in a short hackathon window, finding stale/mispriced executable prices is more credible than claiming to predict soccer outcomes better than the market.
+This test makes a narrower claim than a match-prediction model. It asks whether two current prices disagree enough to cover trading costs.
 
-## Does TxLINE alone create executable alpha?
+## Does TxLINE alone create an executable edge?
 
 No. TxLINE is the fair-value/reference feed.
 
@@ -196,13 +197,13 @@ Evidence integrity, manifest binding, receipt separation, and anchor status are 
 
 ## Does dry run count as proof of skill?
 
-No. Dry-run receipts prove the execution lane would have fired under policy. They do not prove skill.
+No. Dry-run receipts prove the execution path would have fired under policy. They do not prove skill.
 
-Skill comes from the sealed decision, recomputed math, CLV, and proof checks. Execution receipts are non-scoring artifacts.
+Skill comes from the saved decision, recalculated math, CLV, and proof checks. Execution receipts are non-scoring records.
 
 ## Couldn't Veridex just seal favorable odds and let the neutral law compute a nice number from them?
 
-No. The odds behind every sealed result are checkable against TxLINE's Merkle-anchored root — Veridex records a proof-status stamp for them, and in a live check 269/270 of our sampled World Cup odds returned valid TxLINE inclusion proofs. So the law recompute proves our math is faithful to the sealed inputs, and the Merkle check proves those inputs are authentic TxLINE data we didn't edit.
+No. The odds behind every sealed result are checkable against TxLINE's Merkle-anchored root. Veridex records a proof-status stamp for them, and in a live check 269/270 of our sampled World Cup odds returned valid TxLINE inclusion proofs. So the law recompute proves our math is faithful to the sealed inputs, and the Merkle check proves those inputs are authentic TxLINE data we didn't edit.
 
 ## What should the demo make obvious?
 
@@ -218,4 +219,4 @@ The demo should show:
 
 The sharp one-liner:
 
-> Agents can trade. They cannot grade themselves.
+> Trading agents cannot verify their own results.

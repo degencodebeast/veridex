@@ -1,30 +1,28 @@
-# TxLINE API & Docs — Feedback from building Veridex
+# TxLINE API and documentation feedback
 
-*Draft — factual findings from integrating TxLINE StablePrice odds + scores into a live sports-agent
-proof arena. Everything below was observed empirically against the dev egress, found in the published
-OpenAPI/docs, or clarified by TxLINE staff. Community reports are identified as such and are not treated
-as API contracts without reproduction. Offered as constructive feedback; the API was a pleasure to
-build on.*
+*Draft. This document records what we learned while integrating TxLINE StablePrice odds and scores
+with Veridex. Each item comes from tests against the development service, published documentation, or
+TxLINE staff. We label community reports and do not treat them as API contracts unless we reproduce
+them.*
 
-## What worked well (so it's on the record)
+## What worked well
 
 - **Guest-JWT + `X-Api-Token` worked cleanly in our initial dev session.** Once acquired, the JWT and
   API token paired cleanly on data requests. This is an empirical observation about that integration
   session, not a claim that every currently published activation example or request/response schema is
   interchangeable across API versions and hosts.
-- **Deep historical odds are a genuine asset.** A single `GET /api/odds/updates/{fixtureId}` returned
+- **Historical odds were useful.** A single `GET /api/odds/updates/{fixtureId}` returned
   the full pre-match→in-play movement history for a finished fixture (tens of thousands of updates
-  spanning several days) — enough to reconstruct a closing line and replay a whole match offline. This
-  is the single most valuable thing for backtesting/agent evaluation.
+  spanning several days). Enough to reconstruct a closing line and replay a whole match offline. This
+  supports closing-line reconstruction and offline match replay.
 - **The Merkle validation endpoint** (`/api/odds/validation`) and the Solana-anchored "Historical
-  Replay" framing are exactly the kind of provable-data primitive that composes well with downstream
-  proof systems.
+  Replay" design give downstream systems a way to verify the source data.
 
 ## Suggested doc / API clarifications
 
 ### 1. `/api/odds/updates/{fixtureId}` is documented as a 5-minute cache, but serves full history
-The OpenAPI describes this endpoint as the "current in-memory 5-minute cache — NOT history." In
-practice (dev egress) it returned the **entire fixture history** — many days of pre-match→in-play
+The OpenAPI describes this endpoint as the "current in-memory 5-minute cache. NOT history." In
+practice (dev egress) it returned the **entire fixture history**. Many days of pre-match→in-play
 updates in one call, not a 5-minute window. This is a *pleasant* surprise, but the doc **understates**
 the endpoint, which matters two ways:
 - Integrators who need closing-line reconstruction may wrongly conclude they must iterate the
@@ -44,28 +42,28 @@ scoped to production.
 ### 3. `CompetitionId` values in the subscription/tier docs don't match the fixture payloads
 The subscription-tier doc references competition IDs (e.g. `1`, `12`) that appear to be *service-level*
 identifiers, whereas the fixture payloads carry the actual competition IDs (observed: **World Cup =
-`72`**, **International Friendlies = `430`**). A short mapping table — "free tier covers these
-`Competition(Id)` values as they appear in the fixture feed" — would remove the ambiguity for anyone
-filtering fixtures by competition.
+`72`**, **International Friendlies = `430`**). A short mapping table could state: "The free tier covers
+these `Competition(Id)` values as they appear in the fixture feed." This would remove the ambiguity
+for clients that filter fixtures by competition.
 
 ### 4. Publish a canonical `SuperOddsType` reference table
 The market/odds payloads key market families by a `SuperOddsType` string. The real values were not
-obvious from the docs and differ from common shorthand — e.g. **totals are
+obvious from the docs and differ from common shorthand. E.g. **totals are
 `OVERUNDER_PARTICIPANT_GOALS`** (not `O/U`, `OU`, or `OVER_UNDER`), and match result is
 `1X2_PARTICIPANT_RESULT`. An integrator mapping to an external venue *will* silently drop the totals
 market if they assume `OU`. A published enum of `SuperOddsType` values (with a one-line description and
 the outcome shape of each) would prevent that class of bug outright.
 
 ### 5. Document the near-certain-line suspension behavior (important for closing-line / CLV)
-For near-certain markets (e.g. Over/Under 0.5 — "≥1 goal"), the book **suspends pricing before the
+For near-certain markets (e.g. Over/Under 0.5. "≥1 goal"), the book **suspends pricing before the
 close**: a point-in-time snapshot at kickoff (`/api/odds/snapshot/{fixtureId}?asOf=<kickoff_ms>`)
-returned `suspended=true` with an empty `stable_prob_bps` for that line — i.e. **no priced closing
+returned `suspended=true` with an empty `stable_prob_bps` for that line. I.e. **no priced closing
 value**. This is reasonable book behavior, but it has a real consequence for anyone computing
 closing-line value: **some lines legitimately have no valid close**, and a correct integration must
 handle that (decline to score / mark unavailable) rather than impute a last-known price. Two asks:
 - Document *which* market types / probability ranges are expected to suspend near the close.
 - Consider a first-class field distinguishing "suspended / no valid close" from "missing data," so
-  integrators can tell an honest no-close apart from a gap.
+  clients can distinguish no valid close from missing data.
 
 ### 6. Publish one explicit score-history endpoint matrix
 This was our most consequential integration mistake. We correctly observed that
@@ -145,11 +143,9 @@ we wrote from an earlier shape now disagrees with current examples over activati
 response encoding. A canonical example should pin `txSig`/wallet-signature/league or service-level fields,
 the API-token response format, JWT requirements, target host, and the exact version to which they apply.
 
-## Net
-The data quality, historical depth, and proof primitives are excellent. The integration friction was a
-mixture of **our own unsupported generalization**, documentation ambiguity, legacy-data lineage, and
-API/example/IDL version synchronization. The highest-impact improvement would be a versioned endpoint and
-lifecycle matrix: exact history windows, event amendment/reversal semantics, fixture lineage, SSE resume,
-authentication, and proof verification in one place. That would make first-integration correctness much
-easier and would help consumers distinguish byte integrity from completeness and transport success from
-verified evidence.
+## Main recommendation
+
+Publish one versioned table for endpoints and event lifecycles. It should include history windows,
+event changes and reversals, fixture relationships, SSE resume behavior, authentication, and proof
+verification. This would help clients distinguish complete data from valid bytes, and a successful
+HTTP response from verified evidence.

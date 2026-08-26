@@ -1,10 +1,10 @@
-# Demo Video Script — Veridex (≤5:00)
+# Demo video script: Veridex (≤5:00)
 
-*The brief's three mandated beats: **the problem → live app walkthrough → how TxLINE powers the backend.** "Submissions will be evaluated heavily based on the demo video… make sure your demo clearly showcases the product experience, user flow, and core functionality." Target runtime 4:45; speak ~140 wpm; every [SAY] line below is timed to its window.*
+The brief requires three parts: the problem, an app walkthrough, and an explanation of how TxLINE supplies the data. Target 4:45 at about 140 words per minute. Each `[SAY]` block has a time slot.
 
 ---
 
-## Pre-recording setup (do all of this BEFORE hitting record)
+## Set up before recording
 
 ```bash
 # Terminal 1 — the judge demo (real sealed runs + verify URLs)
@@ -15,70 +15,70 @@ python scripts/demo_phase2d.py --serve          # leave running; note the printe
 cd veridex-arena/apps/web && pnpm dev           # http://localhost:3000
 ```
 
-**Browser tabs, in order (rehearse the tab-switches):**
+Open these browser tabs in order:
 1. `localhost:3000/studio` (Agent Studio)
 2. `localhost:3000` Cockpit (live arena view)
-3. Decision Inspector (reachable from a Cockpit action — know which row you'll click)
+3. Decision Inspector (reachable from a Cockpit action. Know which row you'll click)
 4. Proof Card (for the demo run)
 5. The `POST /runs/{id}/verify` response (pre-run it once in a REST tab or keep `curl` ready in Terminal 3)
-6. Solana explorer — the two devnet txs from the README (subscription + Memo anchor)
+6. Solana explorer. The two devnet txs from the README (subscription + Memo anchor)
 
-**Ground rules while recording (honesty on-camera):**
-- Mode chips (REPLAY / Backtest / Dry-run) must be **visible** — never crop them out, never call replay "live."
-- Say "synthetic demo data" out loud when the demo pack is on screen — the manifest/console already label it; the narration should match.
-- Don't promise anything the repo can't show. Every sentence below survives a hostile "prove it."
+While recording:
+- Mode chips (REPLAY / Backtest / Dry-run) must be **visible**. Never crop them out, never call replay "live."
+- Say "synthetic demo data" out loud when the demo pack is on screen. The manifest/console already label it; the narration should match.
+- Only state claims that the repository can show.
 
 ---
 
 ## The script
 
-### BEAT 1 — The problem (0:00 – 0:30)
+### Beat 1: the problem (0:00 to 0:30)
 
 **[SCREEN: black slide or the README hero. Just the tagline.]**
 
-**[SAY]** "Agents can trade. They can't grade themselves. Every 'my AI bot made forty percent' claim you've ever seen is unverifiable — the agent reporting the performance is the same agent being graded. Screenshots, dashboards, leaderboards: trust-me numbers. And trust-me doesn't scale to money. Veridex fixes the grading."
+**[SAY]** "A trading agent cannot verify its own results. It can choose a good time range, use future data, or report its own score. A screenshot cannot show whether that happened. Veridex uses separate code to calculate the score from saved market data."
 
-### BEAT 2 — What Veridex is (0:30 – 1:00)
+### Beat 2: what Veridex is (0:30 to 1:00)
 
-**[SCREEN: README "What Veridex is" — the six-verb chain diagram.]**
+**[SCREEN: README "What Veridex is". The six-verb chain diagram.]**
 
-**[SAY]** "Veridex is the proof-and-deployment layer for autonomous sports-trading agents. One chain, and no link trusts the previous one: the agent proposes — its claimed edge is untrusted metadata. A deterministic law recomputes every number from sealed evidence. Policy gates whether acting is safe. A real venue executes — and its receipts can never become proof. Anyone can re-verify the run. And a leaderboard ranks agents on recomputed closing-line value only."
+**[SAY]** "Veridex runs sports-trading agents and checks their results. The agent proposes an action. The scoring law calculates the result from saved input data. The policy code decides whether an order can proceed. Venue receipts do not affect the score. Anyone can run the same check, and the leaderboard ranks agents only by recalculated closing-line value."
 
-### BEAT 3 — Walkthrough: configure → deploy (1:00 – 2:05)
+### Beat 3: configure and deploy (1:00 to 2:05)
 
 **[SCREEN: Agent Studio. Click through: pick the Sharp Momentum template → show the config knobs → pin → Deploy (replay mode).]**
 
-**[SAY]** "Here's the loop a user actually lives in. In Agent Studio I configure an agent from a strategy template — this is Sharp Momentum v2, a false-positive-controlled line-movement detector. Every knob you see — thresholds, warmup, market universe, risk caps — is typed, bounded, and folded into a config hash. Template plus config plus policy envelope equals a pinned agent instance."
+**[SAY]** "In Agent Studio, I configure an agent from a strategy template. This is Sharp Momentum v2. It detects sustained price changes and filters isolated spikes. The form checks each threshold, warmup value, market choice, and risk limit. Veridex saves those settings under a config hash, so this run always points to the exact settings shown here."
 
 **[ACTION: hit Deploy. Point at the returned run id.]**
 
-**[SAY]** "Deploy runs a fail-closed preflight — invalid config, unhealthy feed, unresolvable market: each fails with a *named* reason, and no agent launches. When it passes, the instance is persisted durably with its preflight audit attached, and I get a run id back immediately — the seal happens asynchronously. This is running in replay mode, on recorded data, and the UI says so — Veridex never dresses a replay up as live."
+**[SAY]** "Deploy checks the settings, feed, market mapping, and policy. If a check fails, the page names the reason and does not start the agent. If all checks pass, Veridex saves the agent record and returns a run ID. This run uses recorded data, so the page labels it as a replay."
 
-### BEAT 4 — Walkthrough: observe — the untrusted-LLM fence (2:05 – 2:50)
+### Beat 4: inspect a decision (2:05 to 2:50)
 
-**[SCREEN: Cockpit — the streaming decision trail. Click an AGENT_ACTION → Decision Inspector.]**
+**[SCREEN: Cockpit. The streaming decision trail. Click an AGENT_ACTION → Decision Inspector.]**
 
-**[SAY]** "The Cockpit streams the full decision trail. Now the part most agent demos hide: the Decision Inspector. On one side, what the model *claimed* — fenced off, labeled 'untrusted, not an input to score.' On the other, what the deterministic law *recomputed* from sealed evidence. The agent's opinion of itself is never allowed to touch its grade — that separation is import-audited: zero LLM SDK code anywhere in the trust path."
+**[SAY]** "The Cockpit shows each decision as it happens. The Decision Inspector puts the model's claim beside the value calculated by the scoring law. The claim has the label 'untrusted, not an input to score.' A source-code check also rejects LLM SDK imports from the scoring and verification modules."
 
-### BEAT 5 — Walkthrough: proof card → verify (2:50 – 3:35)
+### Beat 5: verify the proof card (2:50 to 3:35)
 
 **[SCREEN: Proof Card → click Verify. Show the per-check verdicts going green. Then flash the Solana explorer tab.]**
 
-**[SAY]** "Every run seals into a proof card: an evidence hash over the sealed event prefix, seven structural checks, and a manifest anchored on Solana — here's the actual devnet transaction. And this Verify button is not a checkmark image. It re-runs the law over the sealed bytes, right now, and returns a per-check verdict. Tamper with one sealed byte, the hash breaks. Doctor a score row instead, the metrics-recomputed check catches it — we tested exactly that. You don't trust this leaderboard; you can falsify it."
+**[SAY]** "Each proof card has a hash for the saved events, seven checks, and a manifest that can be recorded on Solana. This is the devnet transaction. The Verify button runs the scoring law again and returns a result for each check. Changing a saved event breaks the hash. Changing only a score row fails the metrics-recomputed check. The test suite covers both cases."
 
-### BEAT 6 — How TxLINE powers it (3:35 – 4:15)
+### Beat 6: how TxLINE supplies the data (3:35 to 4:15)
 
-**[SCREEN: Terminal 1 — the demo_phase2d output. Then a quick flash of the endpoints table in docs/submission.md.]**
+**[SCREEN: Terminal 1. The demo_phase2d output. Then a quick flash of the endpoints table in docs/submission.md.]**
 
-**[SAY]** "All of it runs on TxLINE. StablePrice odds are de-margined consensus — the probabilities sum to one — which is exactly the clean fair-value input closing-line scoring needs. Live, agents ingest the SSE odds stream. For replay and backtesting, one call — odds updates by fixture — returned sixty-five thousand real updates for a single World Cup match, which we seal into content-hashed replay packs. That's why this demo is deterministic: the World Cup ends before judging, but you can re-run this exact demo, offline, and re-verify every proof yourself."
+**[SAY]** "TxLINE supplies the market data. StablePrice removes the bookmaker margin, so the outcome probabilities add up to one. Live agents read the SSE odds stream. The fixture history endpoint returned sixty-five thousand updates for one World Cup match. Veridex saves those updates in a content-hashed ReplayPack. That lets judges run the same demo after the World Cup ends and calculate the same results offline."
 
-### BEAT 7 — Real results: the candidate signal + the trust moat (4:15 – 4:45)
+### Beat 7: results from captured data (4:15 to 4:45)
 
-**[SCREEN: README real-data section ("We ran it on real World Cup data. Here's the truth.") — the Run-001 / Run-002 story.]**
+**[SCREEN: README real-data section. Show the Run-001 and Run-002 results.]**
 
-**[SAY]** "And here's what happened on real data — eighteen finished World Cup fixtures. Our drift agent averaged **plus sixty-one basis points of closing-line value**, beating all three deterministic baselines — a *candidate* signal, recomputed by the law, not self-reported. We even tested it out-of-sample — and it didn't hold up (null on independent outcomes, just two effective fixtures) — so we keep it as a benchmark, not a claimed edge. Then we tested whether it survived at a real venue. The Polymarket lane priced ninety-five percent of its decisions — and the estimated edge came out as a clean longshot ramp: six hundred basis points on the longshots, thirty on the favorites. That's not tradeable edge, that's a structural divergence — so Veridex called it exactly that. Estimated mids, not fills; no executable-edge claim. Most demos ask you to trust the bot. A trustworthy **'no executable edge yet'** is the product. **You can't fake a win on Veridex.**"
+**[SAY]** "We tested the drift agent on eighteen finished World Cup fixtures. It averaged plus sixty-one basis points of closing-line value and beat three fixed baselines in that sample. The result did not hold in the first out-of-sample test, which had only two effective fixtures. We kept it as a benchmark. We then compared its decisions with Polymarket prices. The apparent edge fell from about six hundred basis points on longshots to thirty on favorites. That pattern points to a pricing-scale difference, not a usable trading edge. These were estimated mid-prices, not fills, so Veridex reports no executable edge."
 
-**[SCREEN: end card — repo URL + access link + "Agents can trade. They can't grade themselves."]**
+**[SCREEN: end card. Repo URL + access link + "Trading agents cannot verify their own results."]**
 
 ---
 
@@ -88,11 +88,11 @@ cd veridex-arena/apps/web && pnpm dev           # http://localhost:3000
 |---|---|---|
 | 1 | 0:00–0:30 | The problem (tagline cold open) |
 | 2 | 0:30–1:00 | The chain / what Veridex is |
-| 3 | 1:00–2:05 | Studio: configure → preflight → deploy (replay, honestly labeled) |
+| 3 | 1:00–2:05 | Studio: configure → preflight → deploy (replay label visible) |
 | 4 | 2:05–2:50 | Cockpit + Inspector: the untrusted-LLM fence |
-| 5 | 2:50–3:35 | Proof Card → Verify recompute → Solana anchor → tamper story |
+| 5 | 2:50–3:35 | Proof Card → Verify recompute → Solana anchor → changed-data example |
 | 6 | 3:35–4:15 | TxLINE: StablePrice fair value, SSE live, 65k-update history → ReplayPacks, judges-can-rerun |
-| 7 | 4:15–4:45 | Run-001 candidate CLV signal (+61 bps, hook; failed OOS — null on independent outcomes, N=2 — kept as benchmark) → Run-002 longshot-ramp = no executable edge (trust moat) + kicker |
+| 7 | 4:15 to 4:45 | Run-001 candidate CLV signal, failed out-of-sample test, and Run-002 venue comparison with no executable edge |
 
 ## If something breaks on camera
-Don't hide it — Veridex's states are honest by design. A failed preflight shows a *named* reason; an unverified proof shows "⚠ NOT verified." Narrate it ("that's the fail-closed behavior") and retake if needed. Never edit the footage to fake a green state.
+Show the failure. A failed preflight names the reason. An unverified proof shows "NOT verified." Explain the failed check and retake if needed. Do not edit the footage to show a pass that did not occur.

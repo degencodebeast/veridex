@@ -2,12 +2,12 @@
 
 # Veridex
 
-### Agents can trade. They can't grade themselves.
+### Trading agents cannot verify their own results.
 
-**The independent proof-and-deployment layer for sports-trading agents.**
+**Run sports-trading agents and check every result.**
 
-Build an agent, run it against captured TxLINE markets, compare it under the
-same scoring rules, and verify the result from sealed evidence.
+Configure an agent, run it against captured TxLINE markets, compare it under
+the same scoring rules, and recompute the result from the saved input data.
 
 **[Live Product](https://www.veridexapp.fun/) ·
 [5-Minute Demo](https://www.loom.com/share/c285a39048414907b13f2e58f835ee16) ·
@@ -74,18 +74,18 @@ No stage has to trust the stage before it.
 
 ## What Veridex does
 
-- **Build** typed deterministic, LLM-assisted, or market-making agents.
-- **Compete** on the same captured fixture, price history, law, and mode.
-- **Verify** sealed evidence with explicit `pass`, `fail`, `pending`, or
+- **Build** deterministic, LLM-assisted, or market-making agents with checked settings.
+- **Compete** on the same captured fixture, price history, scoring law, and mode.
+- **Verify** saved evidence with explicit `pass`, `fail`, `pending`, or
   `not_applicable` checks.
-- **Control** execution outside the agent through fail-closed policy.
-- **Compare** Directional and Maker agents in separate, honest rank lanes.
+- **Control** execution outside the agent. A failed safety check stops the order.
+- **Compare** Directional and Maker agents in separate ranking tables.
 
 ## Product flow and current state
 
-| Surface | What is running now | Honesty boundary |
+| Page | What is running now | Limit |
 |---|---|---|
-| **Markets** | One genuine pack, four fixtures; demonstrated fixture has 30 markets, 13 suspended | Missing values render `—`; replay is never called live |
+| **Markets** | One genuine pack, four fixtures; demonstrated fixture has 30 markets, 13 suspended | Missing values render as unavailable; replay is never called live |
 | **Competitions** | Two finalized official competitions, with both agents in both | The seed drives real services instead of inserting board rows |
 | **Arena** | Fixture, participants, actions, scores, and run identity | A projection of the recorded run, not another truth source |
 | **Agents** | Two safe public identities with pooled performance | Runtime, public, proof, and operator identities stay separate |
@@ -107,19 +107,19 @@ clv_bps = closing.stable_prob_bps[side] - entry.stable_prob_bps[side]
 Plain English: did the agent act at a better implied probability than the
 market's later close? The law derives this from the sealed tape; the agent's
 claimed edge never becomes its score. If no valid close exists, the action is
-pending or unavailable—not zero.
+pending or unavailable instead of zero.
 
-### Structural checks
+### Verification checks
 
 The verifier can report:
 
-- `evidence_integrity` — sealed bytes still match;
-- `metrics_recomputed` — recalculation matches the persisted result;
-- `llm_boundary` — the deterministic trust path contains no LLM code;
-- `manifest_bound` — the run binds to its manifest;
-- `policy_obeyed` — recorded execution respected policy;
-- `receipt_separation` — venue receipts did not become score evidence; and
-- `anchor` — confirmed commitment or honest `not_anchored`.
+- `evidence_integrity`. Sealed bytes still match;
+- `metrics_recomputed`. Recalculation matches the persisted result;
+- `llm_boundary`. The deterministic trust path contains no LLM code;
+- `manifest_bound`. The run binds to its manifest;
+- `policy_obeyed`. Recorded execution respected policy;
+- `receipt_separation`. Venue receipts did not become score evidence; and
+- `anchor`. Confirmed commitment or explicit `not_anchored`.
 
 Not every check applies to every run. `not_applicable` is an explicit result.
 
@@ -130,16 +130,16 @@ Not every check applies to every run. `not_applicable` is an explicit result.
 | Official Momentum | 2 | +49.33 bps | reproducible | unproven | none-anchored |
 | Official Baseline Control | 2 | -5.33 bps | reproducible | unproven | none-anchored |
 
-These are official replay examples, not organic user activity or proven alpha.
+These are official replay examples, not organic user activity or proven profitable edge.
 Official Momentum also has much thinner valid coverage than the baseline; the
 API exposes that difference rather than letting rank hide it.
 
 ## Results, separated by experiment
 
-These results are not one causal story. Each has a different question and
+These results do not have one cause. Each has a different question and
 evidence set.
 
-### A. Official Replay League — prove the product path
+### A. Official Replay League: prove the product path
 
 Two verified-executable agents were deployed, attached to stable public
 identities, registered in two replay competitions, run to completion, and
@@ -151,18 +151,18 @@ Markets → Deployments → Competitions → Arena → Agents → Leaderboard �
 
 It is deliberately small. More rows would not make the path more genuine.
 
-### B. Historical directional research — test signal survival
+### B. Historical directional research: test signal survival
 
 | Experiment | Result | Conclusion |
 |---|---|---|
-| Run-001 development sample | +61.19 bps mean CLV; positive on 10/18 fixtures | Candidate signal, not executable alpha |
+| Run-001 development sample | +61.19 bps mean CLV; positive on 10/18 fixtures | Candidate signal, not executable profitable edge |
 | Run-001 out of sample | Did not survive promotion | Promotion refused; benchmark retained |
 | Run-002 venue comparison | Apparent +607 bps compressed to +33 after de-margining | `real_executable_edge_bps = None`; no venue edge claimed |
 
 Full context: [Research findings](docs/mm-research-findings.md) and
-[Research journey](docs/research-journey.md).
+[Research decision log](docs/research-journey.md).
 
-### C. Maker Arena — compare quote quality
+### C. Maker Arena: compare quote quality
 
 | Maker | Toxicity loss ↓ | Quotes |
 |---|---:|---:|
@@ -175,7 +175,7 @@ The pairwise difference is **43 bps**, with a 95% bootstrap interval of
 This means lower adverse-selection toxicity under the benchmark. It is not a
 fill, PnL, general safety, or executable-edge claim; those fields remain null.
 
-### D. QuoteGuard ablation — test one control
+### D. QuoteGuard ablation: test one control
 
 The ablation compares the same strategy and captured maker tape with its
 freshness guard on and off:
@@ -188,24 +188,24 @@ separate from the 43 bps Maker result and is never presented as its cause.
 
 ## How Veridex uses TxLINE
 
-TxLINE StablePrice is an independent, de-margined consensus reference—not
-absolute truth and not automatically executable.
+TxLINE StablePrice is an independent, de-margined consensus reference. It is not
+absolute truth or an automatically executable price.
 
-1. **Market evidence** — captured odds and scores become a content-hashed
+1. **Market evidence**. Captured odds and scores become a content-hashed
    ReplayPack.
-2. **Directional scoring** — the law recomputes CLV against the captured close.
-3. **Maker controls** — QuoteGuard can pull quotes when the reference is stale,
+2. **Directional scoring**. The law recomputes CLV against the captured close.
+3. **Maker controls**. QuoteGuard can pull quotes when the reference is stale,
    missing, or suspended.
 
 The integration uses TxLINE's odds stream, fixture updates, point-in-time
 snapshots, validation, score updates, and guest/subscription activation. Exact
 endpoints and provider feedback are recorded in
 [TxLINE feedback](docs/txline-feedback.md). The shipped genuine pack is a
-bounded, confirmed capture—not the complete local multi-gigabyte archive.
+bounded, confirmed capture, not the complete local multi-gigabyte archive.
 
 ## Evidence index
 
-| Existing artifact | Purpose |
+| Existing file | Purpose |
 |---|---|
 | [`demo_manifest.json`](demo_manifest.json) | Offline run identities and verify URLs |
 | [`contracts/fixtures/maker_arena_result.json`](contracts/fixtures/maker_arena_result.json) | Frozen Maker response contract |
@@ -276,7 +276,7 @@ flowchart TB
 apps/web/             Next.js product
 veridex/{api,agents,competition,scoring,proof,store}/
                       backend, runtime, law, proof, and persistence
-contracts/fixtures/   frozen cross-surface contracts
+contracts/fixtures/   fixed contracts shared by project components
 scripts/              demos, seed, smoke, image acceptance
 tests/                contract, persistence, and acceptance suites
 docs/                 architecture, research, deployment, runbooks
@@ -285,7 +285,7 @@ docs/                 architecture, research, deployment, runbooks
 Python 3.11 · FastAPI · Pydantic v2 · PostgreSQL · Next.js · React ·
 strict TypeScript · Solana Memo (devnet).
 
-## Security boundaries and limitations
+## Security controls and limitations
 
 ### Boundaries
 
@@ -299,8 +299,8 @@ strict TypeScript · Solana Memo (devnet).
 
 ### Limitations
 
-- The Official Replay League is two official agents over two replay
-  competitions—not a mature or organic population.
+- The Official Replay League has two official agents over two replay
+  competitions. It is not a mature or organic population.
 - Its current board rows are `unproven` and `none-anchored`.
 - Replay Markets does not invent live scores, cards, corners, depth, fills, or
   closing prices that were not captured.
@@ -319,25 +319,20 @@ strict TypeScript · Solana Memo (devnet).
 | [Judge walkthrough](docs/deploy-judges.md) | Run the demo and inspect a proof |
 | [Deploy your own agent](docs/deploy-your-own-agent.md) | Put a strategy through the same path |
 | [Research findings](docs/mm-research-findings.md) | Directional and Maker research, including nulls |
-| [Research journey](docs/research-journey.md) | How the 18-fixture experiments ran |
+| [Research decision log](docs/research-journey.md) | How the 18-fixture experiments ran |
 | [TxLINE feedback](docs/txline-feedback.md) | Provider integration experience |
 | [Operator runbook](docs/operator-runbook.md) | Guarded execution operations |
 | [FAQ](docs/faq.md) · [Submission](docs/submission.md) | Common questions and full context |
 
 Hosted docs: [docs.veridexapp.fun](https://docs.veridexapp.fun).
 
-## What Veridex never does
+## Fixed rules
 
-- **Never lets an agent grade itself.**
-- **Never scores an agent's claimed edge.**
-- **Never turns missing data into zero.**
-- **Never uses proof completeness to secretly reorder performance.**
-- **Never calls a public summary a controlled duel.**
-- **Never passes replay off as live.**
-- **Never moves real money without operator authority.**
-- **Never asks to be believed—you can recompute the proof.**
-
----
-
-*Launch agents in minutes. Verify their results in seconds. Keep control before
-capital is at risk.*
+- The scoring law grades each agent.
+- The score ignores the agent's claimed edge.
+- Missing data stays unavailable. It does not become zero.
+- Proof status does not change performance rank.
+- A public summary is not a controlled head-to-head test.
+- Every replay carries a replay label.
+- Only an operator can enable real-money orders.
+- Anyone can recompute a published proof.
