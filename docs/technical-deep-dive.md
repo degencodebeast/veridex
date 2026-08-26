@@ -4,37 +4,42 @@ Veridex runs sports-trading agents and verifies their results outside the agent.
 explains the design, security boundaries, and current limits. It links each claim to the relevant
 source code so a reviewer can check it.
 
-**Audience.** This document is for judges and developers who need implementation details.
+Audience. This document is for judges and developers who need implementation details.
 
-**Source references.** Every guarantee names the code that implements it and, where
+Source references. Every guarantee names the code that implements it and, where
 applicable, the test that enforces it. When something is designed but not connected, such as custody and payouts,
 or built but never exercised with real money (the live order path), this document says so plainly.
 
-**Verification status at time of writing.** The full backend suite (1,007 collected tests) passes
-offline: `.venv/bin/python -m pytest tests -q`.
+Test commands. Most tests need no provider credentials or network access. Some backend tests
+use a local PostgreSQL database on port `5433`. Start that database before you run:
+
+```bash
+APP_ENV=development AUTH_MODE=dev .venv/bin/python -m pytest tests -m "not live_network" -q
+```
+
+Run the frontend suite from `apps/web` with `npm test`.
 
 ---
 
 ## Table of contents
 
 1. [Executive overview](#1-executive-overview)
-2. [The data layer. TxLINE ingestion end-to-end](#2-the-data-layer--txline-ingestion-end-to-end)
-3. [The runtime. One run, N agents, one seal](#3-the-runtime--one-run-n-agents-one-seal)
+2. [The data layer. TxLINE ingestion end-to-end](#2-the-data-layer-txline-ingestion-end-to-end)
+3. [The runtime. One run, N agents, one seal](#3-the-runtime-one-run-n-agents-one-seal)
 4. [The law and scoring](#4-the-law-and-scoring)
 5. [The proof layer](#5-the-proof-layer)
 6. [Policy and execution safety](#6-policy-and-execution-safety)
 7. [Price units and display rules](#7-price-units-and-display-rules)
-8. [Venues. The adapter interface and Polymarket](#8-venues--the-adapter-interface-and-polymarket)
+8. [Venues. The adapter interface and Polymarket](#8-venues-the-adapter-interface-and-polymarket)
 9. [The live-money conjunction](#9-the-live-money-conjunction)
-10. [Strategies. Momentum v1 and Sharp Momentum v2](#10-strategies--momentum-v1-and-sharp-momentum-v2)
+10. [Strategies. Momentum v1 and Sharp Momentum v2](#10-strategies-momentum-v1-and-sharp-momentum-v2)
 11. [The deploy platform](#11-the-deploy-platform)
 12. [Backtesting and the real-data experiment](#12-backtesting-and-the-real-data-experiment)
 13. [The frontend](#13-the-frontend)
 14. [The trust-boundary registry](#14-the-trust-boundary-registry)
 15. [Test method](#15-test-method)
 16. [Design-decision ledger](#16-design-decision-ledger)
-17. [Hard-questions appendix (interview prep)](#17-hard-questions-appendix-interview-prep)
-18. [Glossary](#18-glossary)
+17. [Glossary](#17-glossary)
 
 ---
 
@@ -67,20 +72,36 @@ AGENT proposes → LAW recomputes → POLICY gates → VENUE executes → PROOF 
 | **Proof** | `veridex/checks/`, `veridex/verifier/` | Recompute everything fresh from sealed bytes and render a falsifiable verdict | Hardcode a PASS. Every check can fail (§5.3) |
 | **Leaderboard** | `veridex/scoring.py`, `veridex/leaderboard.py` | Rank on recomputed CLV only | Rank on confidence, Kelly, proof-completeness, or anything an agent claims (`veridex/leaderboard.py:203-229`) |
 
-### 1.3 Four main parts
+### 1.3 Product pages and one user journey
 
-1. **Agent Studio**. Configure and deploy agents from strategy templates. Typed, bounded configs;
-   a fail-closed named preflight; one flow `configure → preflight → deploy → observe → verify`
-   (`veridex/api/deploy.py`, `veridex/deploy/`).
-2. **Live Agent Arena**. N agents compete concurrently *on identical sealed inputs*: same ticks,
-   same closing snapshot per market, same law, same policy (`veridex/runtime/orchestrator.py`).
-   Rank differences are strategy, never luck of the feed.
-3. **Verification / proof layer**. Sealed evidence hashes, seven checks
-   that recompute rather than assert, a Merkle root-forest, a Solana Memo anchor, and
-   `POST /runs/{id}/verify` (`veridex/api/router.py:617`).
-4. **Execution + risk layer**. A two-phase policy gate, a pure circuit breaker, stake caps,
-   quote-size coupling, five explicit run-mode labels, and an operator-only path to
-   real money (`veridex/policy/`, `veridex/execution/`, `veridex/competition/service.py`).
+The product gives each step a clear page and record:
+
+| Page | What the user does | What Veridex saves or shows |
+|---|---|---|
+| **Markets** | Choose a captured TxLINE market set | Pack, fixture, market status, and content hash |
+| **Studio and Instances** | Configure, check, and deploy a strategy | An `AgentInstance` with fixed configuration, policy, and run modes |
+| **Competitions and Arena** | Start or open a replay competition | Shared inputs, participants, actions, scores, and sealed run identity |
+| **Leaderboard and Public Agents** | Compare results within one scoring lane | Directional CLV or Maker toxicity loss, never a blended score |
+| **Proof and Inspector** | Check a result and its decisions | Evidence identity, recalculated metrics, checks, modes, and limits |
+
+The user journey follows this order:
+
+```text
+Markets → Studio → Competitions → Arena → Leaderboard → Proof
+```
+
+Four systems support these pages. Agent Studio creates checked agent instances
+(`veridex/api/deploy.py`, `veridex/deploy/`). The Arena runs agents on the same sealed inputs
+(`veridex/runtime/orchestrator.py`). The proof system recalculates results and exposes each check
+through `POST /runs/{id}/verify` (`veridex/api/router.py:1098`). The execution system keeps policy and
+order authority outside the agent (`veridex/policy/`, `veridex/execution/`).
+
+| Status | Capability |
+|---|---|
+| **Running** | Public competitions over captured TxLINE replay data with paper execution |
+| **Connected** | Live TxLINE authentication, ingestion, and captured-data packaging |
+| **Built but disabled** | Guarded venue order path; no public HTTP route can enable it |
+| **Not connected** | Custody, payouts, and a production prize vault |
 
 ### 1.4 The AgentInstance formula
 
@@ -88,17 +109,17 @@ AGENT proposes → LAW recomputes → POLICY gates → VENUE executes → PROOF 
 AgentTemplate + AgentConfig + PolicyEnvelope + Evidence = AgentInstance
 ```
 
-The **template** is the strategy family: `baseline`, `momentum`, `momentum-sharp`, or `llm`
-(`veridex_agent/config.py:60`). The **configuration** sets the strategy behavior. Every setting is
+The template is the strategy family: `baseline`, `momentum`, `momentum-sharp`, or `llm`
+(`veridex_agent/config.py:60`). The configuration sets the strategy behavior. Every setting is
 typed, bounded, and included in a `config_hash` (`veridex/deploy/preflight.py:115-125`). The
-**policy envelope** is the execution boundary, with its own `policy_hash`
-(`veridex/policy/envelope.py:58-65`). A deploy pins all of it into a **durable, store-backed
-`AgentInstance`** (`veridex/deploy/instance.py:78-125`). Two users can deploy the same template
+policy envelope is the execution boundary, with its own `policy_hash`
+(`veridex/policy/envelope.py:58-65`). A deploy pins all of it into a durable, store-backed
+`AgentInstance` (`veridex/deploy/instance.py:78-125`). Two users can deploy the same template
 with different configs, rank head-to-head on the same verifiable leaderboard, and get different
 performance. Veridex records exactly what each one did.
 
-The corollary is the platform's central rule: **configs change behavior; no config can change the
-trust rules.** Nothing a user submits can bypass the law, the evidence hash, the checks, receipt
+The corollary is the platform's central rule: configs change behavior; no config can change the
+trust rules. Nothing a user submits can bypass the law, the evidence hash, the checks, receipt
 separation, or scoring immutability.
 
 ### 1.5 Verification rule
@@ -106,6 +127,20 @@ separation, or scoring immutability.
 The verify endpoint runs the scoring law again over the sealed event log. A change to one sealed
 byte makes verification fail. This process can report that an agent had no edge, as it did on the
 World Cup data in section 12. It also records abstentions and closing prices that cannot be scored.
+
+### 1.6 Two separate ranking lanes
+
+Directional and Maker agents answer different questions. Veridex never puts them on one ranking
+axis.
+
+| Lane | Agent output | Rank axis | Better result | Public proof |
+|---|---|---|---|---|
+| **Directional** | A side to take or an abstention | Closing-Line Value (CLV) | Higher CLV | `/proof/{run_id}` |
+| **Maker** | Bid and ask quotes or an abstention | Average toxicity loss | Lower loss | `/proof/maker/{agent_id}` |
+
+CLV asks whether a directional action beat the later close. Maker toxicity asks how much a quote
+moved against the market maker after the quote. Neither score proves fills, profit, or executable
+edge.
 
 ---
 
@@ -116,9 +151,10 @@ World Cup data in section 12. It also records abstentions and closing prices tha
 Live-feed access follows a three-step flow implemented in `veridex/ingest/txline_auth.py`:
 
 1. `POST /auth/guest/start` mints an IP-bound guest JWT (`txline_auth.py:26-42`).
-2. An **on-chain `subscribe()` transaction** is sent on Solana devnet. A real signed transaction
+2. An on-chain `subscribe()` transaction is sent on Solana devnet. A real signed transaction
    (free for the World Cup tier), built from a typed-config keypair
-   (`txline_auth.py:45-96`). The devnet signature is publicly checkable (linked in `README.md:107`).
+   (`txline_auth.py:45-96`). The devnet signature is linked from the
+   [README evidence index](../README.md#evidence-index).
 3. `POST /api/token/activate` exchanges the JWT + subscribe signature for the `X-Api-Token`
    (`txline_auth.py:99-119`). `acquire_live_credentials` composes the whole flow
    (`txline_auth.py:122-129`).
@@ -131,26 +167,26 @@ and `solders` are imported lazily inside the async functions so the trust core s
 
 ### 2.2 The two odds interfaces: SSE stream + full updates history
 
-- **`GET /api/odds/stream` (SSE)**. Live StablePrice odds movement. The async shell is
+- `GET /api/odds/stream` (SSE). Live StablePrice odds movement. The async shell is
   `stream_marketstates` (`veridex/ingest/live_client.py:134-223`): it parses SSE lines
   (`veridex/ingest/marketstate.py:61-75`), buffers records per `FixtureId`, and folds each batch
   through the one normalizer into a `MarketState` snapshot.
-- **`GET /api/odds/updates/{fixtureId}`**. The *full movement history* for a fixture in one call
+- `GET /api/odds/updates/{fixtureId}`. The *full movement history* for a fixture in one call
   (`veridex/ingest/txline_client.py:82-104`). Empirically this returned many days of
   pre-match→in-play history (65k+ updates for one match) even though the OpenAPI describes it as a
   five-minute cache. `docs/txline-feedback.md:21-32` records this difference. This endpoint is the
   backbone of both closing-line reconstruction and the real-fixture backtest.
-- **`GET /api/odds/snapshot/{fixtureId}?asOf=`**. Point-in-time odds, used for historical probes;
+- `GET /api/odds/snapshot/{fixtureId}?asOf=`. Point-in-time odds, used for historical probes;
   notably it is *empty pre-match*, which is exactly why the closing line must be reconstructed
   from `/odds/updates` rather than snapshotted (CON-040; `veridex/ingest/txline_client.py:7-9`).
-- **`GET /api/odds/validation?messageId=`**. TxLINE's own Merkle proof for a sealed odds record
+- `GET /api/odds/validation?messageId=`. TxLINE's own Merkle proof for a sealed odds record
   (`txline_client.py:107-132`). Odds validate through `validateOdds`, never
   `validateStat`, and an unknown evidence kind raises rather than mislabeling
   (`txline_client.py:53-62`).
 
 ### 2.3 Normalization: one projection for live and replay
 
-All TxLINE-native odds messages fold through **one** normalizer,
+All TxLINE-native odds messages fold through one normalizer,
 `marketstate_from_txline_odds` (`veridex/ingest/txline_normalize.py:43-118`), producing the frozen
 `MarketState` (`veridex/ingest/marketstate.py:15-29`): `fixture_id`, `tick_seq`, `ts` (max message
 `Ts` in ms → seconds), `phase` (1 iff any folded message is `InRunning`), and a `markets` map.
@@ -159,7 +195,7 @@ The market key is the composed string
 `{SuperOddsType}|{MarketPeriod or ''}|{MarketParameters or ''}`
 (`txline_normalize.py:14-21`). This shape matters operationally: real TxLINE totals arrive as
 `OVERUNDER_PARTICIPANT_GOALS|…`, *not* `OU|…`. The discrepancy that the real-data run exposed as
-a strategy-eligibility bug (§12.3) and that `docs/txline-feedback.md:47-53` asks TxLINE to
+a strategy-eligibility bug (§12.2) and that `docs/txline-feedback.md:47-53` asks TxLINE to
 document as a canonical `SuperOddsType` table.
 
 Per market, the normalizer extracts:
@@ -168,23 +204,24 @@ Per market, the normalizer extracts:
   points (`txline_normalize.py:88-92`). A non-numeric `"NA"` outcome is dropped.
 - `stable_price`. Decimal odds (TxLINE `Prices` are decimal × 1000; divided by 1000 at
   `txline_normalize.py:96-99`). Prices are retained on suspended markets as last-known odds.
-- `suspended`. True iff **no** priced (non-NA) probability outcome remains
+- `suspended`. True iff no priced (non-NA) probability outcome remains
   (`txline_normalize.py:103`). This flag is what lets the law *refuse to score* a suspended close
-  rather than impute one (§4.1, §12.4).
+  rather than impute one (§4.1, §12.2).
 
-**One projection rule:** ReplayPacks feed raw recorded records through the *same*
+ReplayPacks feed raw recorded records through the same
 normalizer the live stream uses (`veridex/ingest/replay_pack.py:110-133`), so a backtest can never
 diverge from live semantics through a second parsing path.
 
 ### 2.4 Why StablePrice is the right fair-value input
 
-TxLINE's StablePrice `Pct` is a **de-margined consensus** probability. Outcome probabilities sum
-to ~100% (verified live; `README.md:110`). That is precisely the input CLV scoring needs:
+TxLINE's StablePrice `Pct` is a de-margined consensus probability. Outcome probabilities sum
+to about 100%, as shown in the [README TxLINE section](../README.md#how-veridex-uses-txline). That
+is precisely the input CLV scoring needs:
 
 - CLV is computed *within* this one probability space. Entry `stable_prob_bps[side]` vs closing
   `stable_prob_bps[side]` (`veridex/law/recompute.py:151-153`). So bookmaker margin never
   contaminates the skill metric.
-- Because the feed is already de-vigged, Veridex **never re-de-vigs** anywhere. The edge module
+- Because the feed is already de-vigged, Veridex never re-de-vigs anywhere. The edge module
   enforces this rule (`veridex/law/edge.py:18-22`). Re-de-vigging an already-fair
   probability would manufacture phantom edge.
 - The same fair probability doubles as the EV input for forward executable edge at a venue price
@@ -193,21 +230,21 @@ to ~100% (verified live; `README.md:110`). That is precisely the input CLV scori
 
 ### 2.5 ReplayPacks: tamper-evident recorded market data
 
-A **ReplayPack** (`veridex/ingest/replay_pack.py`) is a self-describing directory:
+A ReplayPack (`veridex/ingest/replay_pack.py`) is a self-describing directory:
 `pack.json` (manifest) + `odds_<fid>.jsonl` (one raw native record per line) + optional
 `updates_<fid>.json`.
 
-- **Provenance from a recorder session.** The capture recorder (`veridex/ingest/recorder.py`)
-  writes an append-only `records.jsonl` of enveloped raw records with receipt timestamps, explicit
-  `gap` lines for stream gaps (never a silent splice, `recorder.py:40-42`), and crash-safe reads
-  (a truncated final line is dropped, `recorder.py:74-86`). `pack_from_session`
+- Recorder provenance. The capture recorder (`veridex/ingest/recorder.py`) writes raw records
+  and receipt times to the append-only `records.jsonl` file. It adds a `gap` line when the stream
+  breaks, so it never hides a splice (`recorder.py:40-42`). It also drops a truncated final line
+  during a crash-safe read (`recorder.py:74-86`). `pack_from_session`
   (`replay_pack.py:60-107`) is a pure file transform from session → pack.
-- **`content_hash`**. SHA-256 over length-prefixed `(name, bytes)` pairs for each
+- `content_hash`. SHA-256 over length-prefixed `(name, bytes)` pairs for each
   manifest-referenced data file in sorted-filename order (`replay_pack.py:41-57`). The hash scope
   equals the `fixtures` manifest exactly: a stale unreferenced file in the directory is excluded;
   length-prefixing makes the decomposition provably injective. `load_pack_marketstates` verifies
-  the hash by default and **refuses to replay a tampered pack** (`replay_pack.py:110-133`).
-- **Closing policy** is pinned in the pack itself: `closing_policy =
+  the hash by default and refuses to replay a tampered pack (`replay_pack.py:110-133`).
+- Closing policy is pinned in the pack itself: `closing_policy =
   "con-040_last_pre_inrunning"` (`replay_pack.py:27`). The closing line is the last
   pre-`InRunning` update, because the pre-match snapshot endpoint is empty.
 
@@ -215,20 +252,20 @@ A **ReplayPack** (`veridex/ingest/replay_pack.py`) is a self-describing director
 
 `reconstruct_closing` (`veridex/ingest/txline_client.py:65-79`) walks the updates in order and
 returns the last update with falsy `InRunning`. It returns `None` when the match was already in-running
-for every update, in which case **no close exists and none is fabricated**. The live runner
-extends this per-market: `_reconstruct_closing_state` (`veridex/runtime/live_runner.py:184-217`)
-folds the last pre-`InRunning` update *per market_key* into one closing snapshot (a single update
-carries only one market, but the closing snapshot must cover every scored market), then filters to
-the window allowlist. If coverage is missing, the runner records a fallback and does not guess
+for every update, in which case no close exists and none is fabricated. The live runner handles
+each market through `_reconstruct_closing_state` (`veridex/runtime/live_runner.py:184-217`). One
+update carries one market. The function folds the last pre-`InRunning` update for each
+`market_key` into a closing snapshot that covers every scored market. It then filters the snapshot
+to the window allowlist. If coverage is missing, the runner records a fallback and does not guess
 (§3.4).
 
 ### 2.7 Feed health: ops-only, never proof
 
 `FeedHealthReport` (`veridex/ingest/feed_health.py:26-48`) carries source mode, whether
 credentials are configured (never the secrets), connection state, last-tick staleness, and tick
-counts. Its module docstring states the boundary: feed health is **read-only operational
+counts. Its module docstring states the boundary: feed health is read-only operational
 telemetry. It is never scored, never part of `evidence_hash`, never a proof check, and never a leaderboard
-input** (`feed_health.py:8-11`). It interfaces in the UI's feed-health panel and gates deploys
+input (`feed_health.py:8-11`). It interfaces in the UI's feed-health panel and gates deploys
 (§11.3), but it can never become evidence.
 
 ---
@@ -237,14 +274,14 @@ input** (`feed_health.py:8-11`). It interfaces in the UI's feed-health panel and
 
 ### 3.1 The core design decision: one run / N agents on identical inputs
 
-A competition is **one run with N agents deciding concurrently on identical inputs**, not N
+A competition is one run with N agents deciding concurrently on identical inputs, not N
 per-agent runs (`veridex/runtime/orchestrator.py:10-13`). The reason is CLV comparability:
 
-- Every agent decides on the **same frozen tick snapshot**. `CompetitionRun.feed()` gathers all
+- Every agent decides on the same frozen tick snapshot. `CompetitionRun.feed()` gathers all
   agents' decisions concurrently per tick via `asyncio.gather` (`orchestrator.py:352`), each
   wrapped in `asyncio.timeout` and fail-closed (`_decide`, `orchestrator.py:231-252`): a timeout
   or exception becomes an `error` evidence event, never an aborted run.
-- Every agent is scored against the **same per-market closing snapshot**, computed once per run
+- Every agent is scored against the same per-market closing snapshot, computed once per run
   over the full tick list (`_closing_snapshots`, `orchestrator.py:208-223`) and shared
   (carry-forward 3, `orchestrator.py:19`).
 
@@ -253,7 +290,7 @@ Rank differences could then come from the input data. Here, because the code req
 strategy.
 
 The async/sync split is equally deliberate (CON-010, `orchestrator.py:3-8`): `feed()` holds all
-concurrency; `finalize()` holds the **synchronous** deterministic seal and scoring pass.
+concurrency; `finalize()` holds the synchronous deterministic seal and scoring pass.
 Concurrency never reaches the deterministic core, so the sealed output is a pure function of the
 inputs.
 
@@ -261,7 +298,7 @@ inputs.
 
 A live run is framed by a `RunWindow` (`veridex/runtime/window.py:35-77`): `window_id`,
 `fixture_id`, a `market_allowlist` (prefix-matched), and an `end_rule`.
-- `pre_match`. Ends at kickoff; the close is the reconstructed CON-040 close → **true CLV**
+- `pre_match`. Ends at kickoff; the close is the reconstructed CON-040 close → true CLV
   (`clv_bps`);
 - `fixed_duration`. Ends after `duration_s` (validated present *iff* this rule,
   `window.py:63-77`);
@@ -269,58 +306,57 @@ A live run is framed by a `RunWindow` (`veridex/runtime/window.py:35-77`): `wind
 
 Two scoring rules apply to the window:
 
-1. **`clv_field_name`** (`window.py:80-87`): only a `pre_match` window yields true CLV; the other
-   rules close on the line *at window end*, which is **window-CLV** and is named `window_clv_bps`
+1. `clv_field_name` (`window.py:80-87`): only a `pre_match` window yields true CLV; the other
+   rules close on the line *at window end*, which is window-CLV and is named `window_clv_bps`
    everywhere. The row's numeric value is physically renamed at finalize
    (`row[clv_field] = row.pop("clv_bps")`, `orchestrator.py:536-540`) so downstream can never
    mistake one for the other.
-2. **`is_pending_horizon`** (`window.py:90-106`): an action entered strictly within
+2. `is_pending_horizon` (`window.py:90-106`): an action entered strictly within
    `min_clv_horizon_s` of window close has too little runway to earn a meaningful closing move, so
    it is excluded from CLV means via the existing `"pending"` sentinel. Exactly like WAIT, never
    a numeric 0.
 
-**Why the window config is SEALED.** At finalize, a windowed run emits one `window_config`
-RunEvent carrying `{end_rule, min_clv_horizon_s, window_end_ts}` *inside* the evidence-hash-covered
-prefix (`orchestrator.py:461-482`; the event-type constant lives in the pure window module,
-`window.py:32`, so writer and verifier can never drift). This closes a concrete attack: score rows
+At finalize, a windowed run seals one `window_config` RunEvent. It contains
+`{end_rule, min_clv_horizon_s, window_end_ts}` inside the evidence hash
+(`orchestrator.py:461-482`). The pure window module owns the event-type constant
+(`window.py:32`), so the writer and verifier use the same value. This closes a concrete attack. Score rows
 are *not* evidence-hashed (§5.1), so an attacker could relabel a genuinely-scored losing row as
 `reason="pending_horizon"`, `clv_bps="pending"`. Hiding a loser from the CLV mean while
 `evidence_integrity` stays green. With the window config sealed, `METRICS_RECOMPUTED` re-derives
-`is_pending_horizon(entry_ts, window_end_ts, min_clv_horizon_s)` from sealed data and **fails**
+`is_pending_horizon(entry_ts, window_end_ts, min_clv_horizon_s)` from sealed data and fails
 any row whose label doesn't genuinely qualify. Or whose label isn't derivable because no window
 config was sealed (`veridex/checks/build.py:251-272`). The relabel evasion is pinned by
 `tests/test_checks_integrity.py:490` (`test_relabel_evasion_is_caught`).
 
 ### 3.3 The event model: sealed prefix vs derived tail
 
-There are **three event tiers**, and the boundaries between them are the trust architecture:
+There are three event tiers, and the boundaries between them are the trust architecture:
 
-1. **Sealed `RunEvent`s** (`veridex/runtime/schemas.py:37-46`). `tick`, `decision`, `error`, and
+1. Sealed `RunEvent`s (`veridex/runtime/schemas.py:37-46`). `tick`, `decision`, `error`, and
    (windowed runs) `window_config`, each with a unique integer `sequence_no`. These are validated
    through the `RunEvent` schema *before* hashing (`validate_run_events`,
    `orchestrator.py:187-200`) and form the evidence-hash-covered prefix. Duplicate sequence
    numbers are a hard error (`veridex/runtime/evidence.py:28-33`). Ambiguous sort order would be
    a determinism hole.
-2. **Derived `CompetitionEvent`s** (`veridex/competition/events.py:104-169`). These form the canonical
+2. Derived `CompetitionEvent`s (`veridex/competition/events.py:104-169`). These form the canonical
    spectator log. Every event carries an explicit `evidence` boolean. Evidence events (seq =
    `sequence_no + 1`, `events.py:543`) are hash-bound to the FULL sealed RunEvent via
    `payload_hash` (`events.py:551`). The hash covers the sealed record, not the smaller UI
    payload. Derived events such as `LAW_RESULT`, `SCORE_UPDATE`, `PROOF_ANCHOR`, `POLICY_RESULT`,
    `EXECUTION_SUBMITTED`, `EXECUTION_RECEIPT`, `APPROVAL_AUDIT`, `EXECUTION_ROUTE`, and
    `COMPETITION_FINALIZED` all have `evidence=False` and non-empty `derived_from` references.
-   **Scores, receipts, and route or telemetry events are outside the evidence hash.**
-3. **`RuntimeEvent` ops telemetry** (`veridex/runtime/runtime_events.py`). Model calls, latency,
-   tokens, and status. The schema prevents sealing because a RuntimeEvent has **no
-   `sequence_no`, no `evidence` flag, no `payload_hash`**. The three fields the evidence path
+   Scores, receipts, and route or telemetry events are outside the evidence hash.
+3. `RuntimeEvent` ops telemetry (`veridex/runtime/runtime_events.py`). Model calls, latency,
+   tokens, and status. The schema prevents sealing because a RuntimeEvent has no
+   `sequence_no`, no `evidence` flag, no `payload_hash`. The three fields the evidence path
    requires. So it cannot masquerade as a RunEvent or CompetitionEvent
    (`runtime_events.py:1-13`). Its sink type is distinct from the orchestrator's evidence sink
    (`runtime_events.py:90-92`).
 
-The **live spectator stream is a projection, never a second source of truth**: the seq-0
-`COMPETITION_STARTED` event and each per-RunEvent evidence event are built by shared constructors
-that both the offline projection (`build_event_log`, `events.py:556`) and the live sink
-(`veridex/competition/service.py:387-401`) call. The live output is the same as the projection
-because both use the same code. Finalization verifies that the saved live prefix has the same
+The live spectator stream reads the saved event log. Shared constructors build the first
+`COMPETITION_STARTED` event and every later evidence event. Both the offline reader
+(`build_event_log`, `events.py:556`) and live writer
+(`veridex/competition/service.py:387-401`) use these constructors. Finalization verifies that the saved live prefix has the same
 canonical bytes as the projection
 prefix before appending only the derived tail (`service.py:417-427`,
 `_assert_prefix_parity` at `service.py:564-592`).
@@ -330,41 +366,40 @@ prefix before appending only the derived tail (`service.py:417-427`,
 `run_live_window` (`veridex/runtime/live_runner.py:225-461`) is the async shell for one windowed
 live run:
 
-1. **Stream in real time.** Ticks are fed into `CompetitionRun.feed()` *as they arrive*. Never
+1. Stream in real time. Ticks are fed into `CompetitionRun.feed()` *as they arrive*. Never
    buffered-then-replayed, which would be replay dressed as live (`live_runner.py:4-5`). Fixture
    filtering, allowlist filtering (`_filter_markets`, `live_runner.py:171-181`), and the end-rule
-   checks happen per tick. For `manual_stop`, the next-tick await is *raced* against the stop
-   event (`_race_next_tick`, `live_runner.py:98-119`) so a stop is honored promptly even on an
-   idle stream (halftime, no line moves) instead of hanging until some future tick.
-2. **Seal the authoritative close.** For a `pre_match` window, the first in-running tick
+   checks happen per tick. For `manual_stop`, `_race_next_tick` waits for either the next tick or
+   the stop event (`live_runner.py:98-119`). A stop therefore works during halftime or any other
+   idle period.
+2. Seal the authoritative close. For a `pre_match` window, the first in-running tick
    terminates the window *without being fed*. It is the line used for scoring, not a decision
-   point (`live_runner.py:314-318`). The runner then fetches `/odds/updates` and
-   reconstructs the CON-040 close, sealing it via `feed_closing` **before** `finalize`
-   (`live_runner.py:363-400`; `CompetitionRun.feed_closing` at `orchestrator.py:381-409` emits a
-   normal TICK evidence event and gathers no decisions). The verifier therefore recomputes true
+   point (`live_runner.py:314-318`). The runner then fetches `/odds/updates` and reconstructs the
+   CON-040 close. It calls `feed_closing` before `finalize` (`live_runner.py:363-400`).
+   `CompetitionRun.feed_closing` emits a normal TICK evidence event and gathers no decisions
+   (`orchestrator.py:381-409`). The verifier therefore recomputes true
    CLV from the authoritative close, not from the last stream tick a gap could have made stale.
-3. **Recorded closing-price fallback.** Three conditions change a `pre_match` run to an
-   effective `manual_stop` (window-CLV, never true CLV): the close fetch raised
-   (`live_runner.py:375-378`), no pre-in-running update exists (`live_runner.py:401-407`), or the
-   reconstructed close doesn't cover every market seen during the window. The completeness gate
+3. Recorded closing-price fallback. Three conditions change a `pre_match` run to an effective
+   `manual_stop`. The close request failed (`live_runner.py:375-378`), no pre-in-running update
+   exists (`live_runner.py:401-407`), or the reconstructed close does not cover each market seen
+   during the window. The result has window CLV, not true CLV. The completeness gate
    at `live_runner.py:385-399` (coverage is checked against `seen_markets`, a conservative
-   superset of the scored set). Each degrade records a **non-sealed** ops marker
+   superset of the scored set). Each degrade records a non-sealed ops marker
    (`closing_source: "stream_observed_fallback"`, `live_runner.py:58`). Stream-observed CLV is
    never presented as true CLV.
-4. **Recorded stream-interruption fallback.** If the stream raises an error after at least one tick,
+4. Recorded stream-interruption fallback. If the stream raises an error after at least one tick,
    the runner finalizes and returns the partial run. It keeps the sealed evidence and records the
    interruption in `ops["stream_interrupted"]`
    (`live_runner.py:339-358`). Zero ticks fed → the error re-raises (nothing to seal).
-5. **Proof only after the seal.** `finalize` runs first (`live_runner.py:410`). The runner then
+5. Proof only after the seal. `finalize` runs first (`live_runner.py:410`). The runner then
    creates the scores, manifest, anchor, checks, and proof card
    (`live_runner.py:417-451`). The proof is downstream of the seal because the code requires it (DEC-2D-3).
 
 ### 3.5 Persist-then-broadcast: a crash can't strand unproven claims
 
-Wherever sealed events are streamed live, the store append **must complete before** the broadcast
-is attempted: the competition service's live sink appends each evidence event, then broadcasts
-(`veridex/competition/service.py:395-401`), and broadcast errors are swallowed so a dead spectator
-never aborts the run (`_safe_broadcast`, `service.py:556-561`). A spectator can therefore never
+The competition service saves each evidence event before it broadcasts the event
+(`veridex/competition/service.py:395-401`). `_safe_broadcast` catches broadcast errors, so a lost
+spectator connection cannot stop the run (`service.py:556-561`). A spectator can therefore never
 see an event that isn't durably persisted, and a crash between persist and broadcast leaves the
 persisted record authoritative. Pinned by `tests/test_evidence_broadcast.py:134`
 (`test_persist_happens_before_broadcast_for_every_evidence_event`) and neighbors (ordered
@@ -379,8 +414,8 @@ broadcast, raising-broadcast isolation, no-callback byte-identity).
   the derived tail continues strictly after (`events.py:543, 610`).
 - The execution block (§6.4) appends as a second derived block with seq strictly after the 2A
   tail, explicitly excluded from the prefix-parity check (`service.py:429-434`).
-- The frontend WebSocket client treats a sequence gap or slow-client overflow as a **disconnect +
-  resync from the persisted log**, never a silent drop (`apps/web/lib/ws.ts:1-5`).
+- The frontend WebSocket client treats a sequence gap or slow-client overflow as a disconnect +
+  resync from the persisted log, never a silent drop (`apps/web/lib/ws.ts:1-5`).
 
 ---
 
@@ -397,34 +432,35 @@ clv_bps = closing.stable_prob_bps[side] − entry.stable_prob_bps[side]     # de
 
 Key properties, each visible in the source:
 
-- **It never trusts agent numbers.** The claimed edge is read out of `action.params` *only to be
+- It never trusts agent numbers. The claimed edge is read out of `action.params` *only to be
   recorded as untrusted metadata* via `compute_clv_check` (`recompute.py:155-157`;
   `veridex/checks/clv.py:29-49` scores on `recomputed_edge_bps` only and stores
   `claimed_edge_bps_untrusted` in a rules block). Two code paths, no flow between them.
-- **WAIT is a valid abstention, never scored**. `clv_bps == "pending"`, `valid=True`, reason
+- WAIT is a valid abstention, never scored. `clv_bps == "pending"`, `valid=True`, reason
   `wait_unscored` (`recompute.py:115-117`). The non-numeric sentinel means the scorer *excludes*
   it from CLV means rather than counting a 0.
-- **Replay vs live semantics are explicit.** `source_mode` is validated at the boundary
+- Replay vs live semantics are explicit. `source_mode` is validated at the boundary
   (`recompute.py:110-113`). A misspelling raises an error rather than falling through to
   replay semantics, which would wrongly invalidate a live not-yet-closed action). In replay a
   missing closing is *invalid* with reason `closing_missing`. The fixture is complete, so there is no future
   tick to wait for); in live it is *pending* (`pending_closing`, `recompute.py:135-145`).
-- **Invalidity ordering is fixed**: absent → suspended → side-missing, entry validated before
+- Invalidity checks run in this order. Absent → suspended → side-missing, with entry validated before
   closing so the most upstream failure wins the reason code (`_validate_market`,
   `recompute.py:86-99`). This is where `closing_suspended` comes from. The reason that made the
-  real-data run's two fires unscoreable (§12.4): the law **refuses to fabricate a closing price**
+  real-data run's two fires unscoreable (§12.2): the law refuses to fabricate a closing price
   for a suspended line.
-- **Kelly is advisory only.** `_kelly_fraction` (`recompute.py:57-78`) computes
+- Kelly is advisory only. `_kelly_fraction` (`recompute.py:57-78`) computes
   `f* = (b·p − q)/b` clamped to [0,1] at entry from the sealed de-vigged prob + decimal price. It
   never gates validity and never enters any rank key; downstream it only sizes stakes under the
   policy cap (§6.4).
-- **Phase-1 edge equals CLV.** With no independent fair-value source beyond TxLINE, the only
+- Phase-1 edge equals CLV. With no independent fair-value source beyond TxLINE, the only
   evidence-derived edge is the closing-line value (`recompute.py:22-25, 160`). A separate function
   calculates the forward value at a venue price:
   `executable_edge_bps(prob_bps, executable_price) = round((p·price − 1)·10000)`
   (`veridex/law/edge.py:30-47`). This value can control execution but cannot change scoring (§6.2, §7).
 
-The module is on the audited trust path: no LLM SDK import, enforced statically (§5.3.2).
+The module is on the audited trust path. A source check blocks imports from any large language
+model (LLM) software kit (§5.2).
 
 ### 4.2 `is_scored`: the single source of truth for "did this row score?"
 
@@ -434,7 +470,7 @@ row.get("valid") is True and isinstance(row.get("clv_bps"), int) and not isinsta
 
 (`veridex/scoring.py:51-69`.) Three details are necessary:
 
-- The **bool guard**: `isinstance(True, int)` is `True` in Python, so without it a stray boolean
+- The Boolean guard handles a Python edge case. `isinstance(True, int)` is `True`, so a stray Boolean
   `clv_bps` could masquerade as a numeric score.
 - The `"pending"` sentinel (WAIT, live-pending, pending_horizon) is a `str` and is excluded
   *without ever pattern-matching `reason`*. Scoring keys on `valid` + numeric `clv_bps` only.
@@ -461,8 +497,8 @@ The rank key (`_rank_key`, `scoring.py:217-238`) is: avg CLV desc (None last) �
 Brier asc → drawdown desc → action count desc → agent_id (deterministic tiebreak). The cross-run
 leaderboard uses the same ordering (`veridex/leaderboard.py:203-229`) with pooled
 `avg_clv_bps = Σtotal / Σcount` (a true mean over scored actions, not a mean-of-run-means,
-`leaderboard.py:147-148`). **Confidence, Kelly, eligibility badges, and anchor status are
-deliberately absent from both rank keys**. Proof completeness is an eligibility badge, not a
+`leaderboard.py:147-148`). Confidence, Kelly, eligibility badges, and anchor status are
+deliberately absent from both rank keys. Proof completeness is an eligibility badge, not a
 performance score (`leaderboard.py:210-211`).
 
 ### 4.4 Window-CLV: a separate, labeled metric: never blended
@@ -482,10 +518,10 @@ as "never shown as CLV" (`apps/web/lib/glossary.ts:65-68`).
 `clv_confidence(n)` (`veridex/clv_confidence.py:21-39`) maps a sample size to a display-only tier:
 ≤9 → "low", ≤29 → "medium", else "high". Flagged, never reordered (it never enters a rank key).
 
-**Fixed confidence-count bug.** The tier originally used `valid_count`, which counts law-valid
+Fixed confidence-count bug. The tier originally used `valid_count`, which counts law-valid
 decisions. A valid WAIT is law-valid, so an agent that abstained a thousand times and scored zero
 picks could show "high confidence." The real-data run in section 12 produced zero scored picks and
-exposed this error. The tier now uses the **scored-pick count** on
+exposed this error. The tier now uses the scored-pick count on
 both interfaces:
 
 - Leaderboard: `clv_confidence(action_count)`. With `valid_count` kept exposed as the distinct
@@ -513,15 +549,15 @@ evaluation produces it. The report does not use law validity as a policy result
 serializer reused by every hash in the system), and takes SHA-256 of the bytes. Hashing the whole
 sorted array (rather than concatenating per-event strings) makes the wire format unambiguous.
 
-**`run_id` is deliberately NOT in the evidence hash.** The hash input is the event list alone.
-Consequence: **identical inputs ⇒ identical evidence bytes**, regardless of which run minted them.
+`run_id` is deliberately NOT in the evidence hash. The hash input is the event list alone.
+Consequence: identical inputs ⇒ identical evidence bytes, regardless of which run minted them.
 This is not an accident. It is provable in the suite: a paper run and a dry-run over identical
 fresh streams (different `run_id`s) produce byte-identical `proof_card["evidence"]` blocks and
 identical score stacks (`tests/test_standalone_run.py:220-256`,
 `test_standalone_dry_run_emits_nonscoring_receipts_leaving_proof_unchanged`). run_id-independence
 is what makes "re-run it yourself and compare hashes" a meaningful third-party verification move.
 
-What IS bound to the run identity is the **manifest**: `run_manifest`
+The manifest binds the run identity. `run_manifest`
 (`veridex/chain/anchor.py:13-32`) binds `run_id`, `fixture_or_window_id`, `agent_ids`,
 `action_evidence_root` (= the evidence hash), `score_root`, `proof_mode_map`, and schema versions;
 `run_manifest_hash` (`anchor.py:35-42`) is its canonical SHA-256 and the exact anchored payload.
@@ -533,80 +569,83 @@ that bound hash + recomputed values (`evidence.py:70-77`; wired at `orchestrator
 
 ### 5.2 Seven checks that can fail
 
-The check taxonomy is a frozen 7-member enum (`veridex/checks/result.py:22-31`) with fixed labels
-and severities (`result.py:35-55`; ANCHOR is `info` so an offline replay's
-`not_applicable` anchor never reads as a blocking failure). CLV is deliberately **not** a CheckId:
-checks certify the record; metrics rank performance (SEC-001). Every verdict is
+The check list is a frozen seven-member enum (`veridex/checks/result.py:22-31`). Labels and
+severity levels are fixed (`result.py:35-55`). The `anchor` check uses `info`, so an offline
+replay does not treat `not_applicable` as a blocking failure. CLV is not a `CheckId`. Checks
+certify the record, while metrics rank performance (SEC-001). Every verdict is
 `pass | fail | pending | not_applicable`. The code does not hardcode a pass. Each builder returns a
 failure when an exception occurs (`veridex/checks/build.py`).
 
-| Check | What it recomputes | How it FAILS |
-|---|---|---|
-| `evidence_integrity` | Recomputes `compute_evidence_hash(run.run_events)` and compares to the sealed hash (`build.py:68-89`) | Any altered sealed byte; any malformed/unrecomputable evidence (exception → fail, never a crash) |
-| `llm_boundary` | Re-runs the static AST import audit over the seven trust targets. `law/`, `scoring.py`, `leaderboard.py`, `verifier/`, `checks/`, `ingest/`, `policy/` (`build.py:40-49, 92-113`) | Any forbidden LLM SDK import (`agno`, `anthropic`, `openai`, `google.generativeai`, `litellm`. `veridex/verifier/import_audit.py:12`); **or a missing trust directory**. Each target's existence is asserted before auditing, because `rglob` over a deleted dir would vacuously pass (fail-open inverted to fail-closed, `build.py:96-104`) |
-| `metrics_recomputed` | Re-derives every persisted row's CLV by re-running the law over MarketStates reconstructed from the sealed tick snapshots and the action read from the sealed decision event. It does not read the value from the row (`build.py:182-318`) | A changed `clv_bps` or `window_clv_bps`; the check verifies the field that the row carries (`build.py:277-291`). It also detects a changed action (`build.py:145-164`), a false `pending_horizon` label (§3.2, `build.py:251-272`), or an aggregate that differs from the rows (`build.py:293-297`) |
-| `manifest_bound` | Verifies the manifest binds the same run_id / evidence root / score root / proof-mode map, and that `run_manifest_hash(manifest)` equals the anchored hash (`build.py:321-367`) | Any unbound field; a malformed manifest fails closed |
-| `policy_obeyed` | Correlates every `denied` `policy_result` (by `execution_id`) with any `execution_submitted` for the same execution (`build.py:406-445`) | A submit that bypassed a deny |
-| `receipt_separation` | Audits that every executor-path event (`policy_result`, `execution_submitted`, `execution_receipt`, `approval_audit`) stayed `evidence=False` (`build.py:448-475`) | Any receipt that leaked into the sealed evidence flag |
-| `anchor` | Reads the anchor block: anchored+signature → pass; pending → pending; unanchored → `not_applicable` for offline replay, `pending` for live (`build.py:370-386`) | Reports the recorded state; severity `info` |
+Each check has one job:
 
-**The hardening pass.** Three of these checks originally *structurally couldn't fail* and were
-fixed: `llm_boundary` would pass vacuously on a missing trust dir (now raises → fail);
-`metrics_recomputed` originally verified rows against inputs that a coordinated tamper could edit
-alongside the score (now both recompute inputs come only from the hash-protected `run_events`,
-`build.py:186-201`); and `manifest_bound`/`policy_obeyed`/`receipt_separation` were placeholders
-before Tasks 3–4 wired their real verdicts (`build.py:6-9`). The suite tampers on purpose. A
+- `evidence_integrity` recalculates the evidence hash. Changed or malformed evidence fails
+  (`build.py:68-89`).
+- `llm_boundary` scans `law/`, `scoring.py`, `leaderboard.py`, `verifier/`, `checks/`, `ingest/`,
+  and `policy/` for blocked model software imports. A missing directory also fails
+  (`build.py:40-49, 92-113`).
+- `metrics_recomputed` rebuilds CLV from sealed ticks and actions. It detects changed values,
+  actions, labels, and totals (`build.py:182-318`).
+- `manifest_bound` checks the run ID, evidence root, score root, proof modes, and anchored manifest
+  hash (`build.py:321-367`).
+- `policy_obeyed` detects a submitted order that policy denied (`build.py:406-445`).
+- `receipt_separation` detects an execution event marked as scoring evidence
+  (`build.py:448-475`).
+- `anchor` reports `pass`, `pending`, or `not_applicable` from the saved anchor state
+  (`build.py:370-386`).
+
+Three checks once had paths that could not fail. `llm_boundary` passed when a trust directory was
+missing. `metrics_recomputed` read inputs that an attacker could change with the score. The
+manifest, policy, and receipt checks were placeholders. The current code fixes those paths
+(`build.py:6-9, 96-104, 186-201`). The suite tampers on purpose. A
 doctored `clv_bps` fails `metrics_recomputed` even with an intact seal
 (`tests/test_checks_integrity.py`), and the manifest check is falsifiable end-to-end
 (`tests/test_standalone_run.py:161`).
 
 ### 5.3 Manifest, Merkle root-forest, and the Solana anchor
 
-- **Root-forest.** `build_root_forest` (`veridex/chain/merkle.py:53-82`) computes per-domain
+- Root-forest. `build_root_forest` (`veridex/chain/merkle.py:53-82`) computes per-domain
   Merkle roots for `event_log`, `score`, `receipt`, `policy`, `competition`, and `payout_reserved`.
   Each root is a deterministic binary Merkle tree over canonically hashed leaves (`merkle.py:19-50`,
   empty domain → a distinct `EMPTY_ROOT`). The forest is attached to the manifest before hashing
   (`veridex/verifier/recompute.py:109-138, 215`), so the anchored commitment binds sealed records
-  per domain, not just one flat hash. Receipts never enter the manifest binding on the demo path
+  for each domain. Receipts never enter the manifest binding on the demo path
   (`recompute.py:129`. Receipts domain empty; SEC-004).
-- **Anchor.** `anchor_memo` (`veridex/chain/anchor.py:75-162`) sends ONE SPL Memo transaction on
+- Anchor. `anchor_memo` (`veridex/chain/anchor.py:75-162`) sends ONE SPL Memo transaction on
   Solana devnet whose `data` is *verbatim* the 64-hex-char manifest hash. Validated before any
   I/O. One Memo per run, not per tick. Offline runs use `anchor_status="not_anchored"`,
   the ANCHOR check reads `not_applicable` (replay) or `pending` (live), and the explorer URL
   helper returns `None` rather than a dead link (`anchor.py:53-72`). A real anchored run confirmed
   in ~1.3 s on devnet. Only runs with a confirmed transaction are shown as *anchored*; others read
-  *not anchored*. Solana is **devnet**, not mainnet. Mainnet anchoring is listed as next scope
-  (§17 Q4), not claimed.
-- **Scope of the commitment.** The anchor commits to the **run-manifest hash**
+  *not anchored*. Solana is devnet, not mainnet. Mainnet anchoring is listed as next scope
+  (§9.1), not claimed.
+- Scope of the commitment. The anchor commits to the run-manifest hash
   (run_id + evidence root + score root + proof-mode map + per-domain Merkle root-forest). Production
   replay loads the *selected* verified pack's bytes and fixture or fails closed (§2.5). The
-  resolved pack triple, `pack_id` + `fixture_id` + `content_hash`, is **not yet sealed into the
-  manifest or Proof Card**. Binding the selected pack identity into the anchored commitment is tracked
+  resolved pack triple, `pack_id` + `fixture_id` + `content_hash`, is not yet sealed into the
+  manifest or Proof Card. Binding the selected pack identity into the anchored commitment is tracked
   follow-up work; it is not claimed here.
 
 ### 5.4 `POST /runs/{id}/verify`: recompute from saved data
 
-The verify endpoint (`veridex/api/router.py:617-683`) loads the sealed run from the store and
+The verify endpoint (`veridex/api/router.py:1098-1164`) loads the sealed run from the store and
 delegates to the trust-path core `verify_run` (`veridex/verifier/recompute.py:171-233`), which:
 
 1. recomputes the evidence hash over the sealed prefix and compares (`evidence_match`);
-2. **re-derives the ranked score rows fresh** via `score_run`. It never echoes persisted scores,
+2. re-derives the ranked score rows fresh via `score_run`. It never echoes persisted scores,
    which is what catches a doctored score row even when the seal is intact;
-3. rebuilds the score root, the root forest, and the manifest through the *same* helpers the seal
-   path used (`manifest_from_run` / `root_forest_for_run` are the single source of those formulas,
-   `recompute.py:10-14`), so the reconstructed `manifest_hash` is byte-identical to the anchored
-   Memo payload;
+3. rebuilds the score root, root forest, and manifest with `manifest_from_run` and
+   `root_forest_for_run` (`recompute.py:10-14`). The seal path uses the same functions, so the
+   rebuilt `manifest_hash` matches the anchored Memo payload byte for byte;
 4. fails closed: a malformed/tampered run that raises anywhere yields a structured
    `verified=False` report with the error captured instead of returning a 500 error
    (`recompute.py:217-219`).
 
-The response semantics are deliberately layered: top-level `verified` reflects **evidence-prefix
-integrity** (`recompute.py:232`); the per-check block carries the **full verdict** (all 7 checks
-rebuilt fresh, `router.py:653-661`). The frontend renders "⚠ NOT fully verified" when a blocking
-check fails even with an intact seal. No false green. Deployed agents, arena runs, backtests, and
+The top-level `verified` value reports evidence-prefix integrity (`recompute.py:232`). The check
+block reports all seven rebuilt checks (`router.py:1133-1144`). The frontend shows
+"⚠ NOT fully verified" when a blocking check fails with an intact seal. Deployed agents, arena runs, backtests, and
 the demo all verify through this one endpoint (one flow to proof, §11.6).
 
-The read-only Proof Explainer (`router.py:687+`) narrates an already-produced proof via an LLM but
+The read-only Proof Explainer (`router.py:1166+`) narrates an already-produced proof via an LLM but
 receives only served response fields and the fixed glossary. It cannot receive the raw RunResult or
 store handle. The explainer package has a reverse import check, so it may import
 nothing from the trust path (`assert_no_trust_imports`,
@@ -616,11 +655,11 @@ nothing from the trust path (`assert_no_trust_imports`,
 
 Three controls enforce this rule:
 
-1. **Event type:** Execution events use `evidence=False` and `derived_from` references from
+1. Execution events use `evidence=False` and `derived_from` references from
    dedicated constructors that `build_event_log` never calls
    (`veridex/competition/events.py:273-490`).
-2. **Checked**: `receipt_separation` fails if any leaked (§5.2).
-3. **Byte comparison:** Running the execution path produces score stacks and evidence blocks
+2. `receipt_separation` fails if any event leaks (§5.2).
+3. Running the execution path produces score stacks and evidence blocks
    byte-identical to not running it. `tests/test_standalone_run.py:220-256` (dry vs paper) and
    `tests/test_execution_integration.py:165` (proof-card skill block byte-identical with fills).
    The path reads only sealed `score_rows` and never mutates the RunResult
@@ -636,13 +675,53 @@ env-independent timeouts, stable exception strings). The pin test is four lines:
 generator itself refuses to write a fixture if two consecutive runs differ
 (`generate_golden.py:127-135`).
 
-This is what made the entire Phase-2D rebuild safe: the batch loop was extracted into
-`CompetitionRun.feed()/finalize()`, the live runner, windowed scoring, the event sink, and the
-execution path were all added. At every step, the sealed bytes remained identical to the
+The golden tests covered the Phase-2D rebuild. The work extracted
+`CompetitionRun.feed()/finalize()` and added the live runner, windowed scoring, event sink, and
+execution path. The sealed bytes remained identical to the
 pre-refactor baseline (window=None and sink=None paths are byte-identical because the code requires it,
 `orchestrator.py:279-283, 446-447`). When a later change *should* alter sealed bytes, the golden
-must be regenerated deliberately. This is why SharpMomentum v2 was added without renaming v1
-rather than by renaming v1 (§10.6).
+must be regenerated deliberately. SharpMomentum v2 was therefore added beside v1 (§10.6).
+
+### 5.7 Maker Arena: separate scoring and proof
+
+Maker Arena measures quote quality. It does not use the Directional score or leaderboard.
+`run_maker_arena` first checks the fixed configuration and market mapping. It then builds one tape
+from content-checked ReplayPack data and matching venue frames for 18 fixtures
+(`veridex/maker/runner.py`, `veridex/maker/tape.py`). Both `naive-mm` and `txline-fair-mm` use the
+same tape.
+
+For each bid or ask, `score_r1_markout` compares the quote with TxLINE fair value at later time
+horizons (`veridex/maker/scorer.py`). If the current or later fair value is missing, the scorer
+records an abstention. It never fills in a missing value.
+
+```text
+toxicity_loss_bps = mean(max(0, -markout_bps))
+```
+
+Lower toxicity loss is better. The Maker leaderboard sorts by toxicity loss, then fewer
+abstentions, then more scored quotes, then agent ID (`veridex/maker/leaderboard.py`). It does not
+use average markout, Directional CLV, a fill model, or an agent claim.
+
+The fixed result in `contracts/fixtures/maker_arena_result.json` reports 129 bps for
+`txline-fair-mm` and 172 bps for `naive-mm`. The 43 bps difference has a 34 to 52 bps interval.
+The result is marked as a small sample with 18 fixtures. It supports a quote-quality difference
+for this test only. `real_executable_edge_bps` is always `null`, so it does not claim fills,
+profit, or real executable edge.
+
+`GET /maker/arena-result` serves the fixed Maker result. The frontend keeps it on a separate
+leaderboard lane and gives each Maker agent a separate proof page at `/proof/maker/{agent_id}`.
+`MakerArenaResult` and `assert_score_run_untouched` keep the Maker result separate from a prior
+Directional result (`veridex/maker/result.py`).
+
+The product also has a separate QuoteGuard behavior test. `run_guard_ablation` runs the same Maker
+strategy on the same fixed tape twice and changes only `guard_enabled`
+(`veridex/mm_strategy/composition.py`). `GET /maker/live-ab/{instance_id}` returns this owner-only
+comparison. The result can show which decisions changed. It contains no rank, toxicity score,
+winner, or performance claim. The suspension rule applies to both arms; the TxLINE fair-value
+guard is the part that differs.
+
+See [Market-making research findings](mm-research-findings.md) for the wider maker and taker tests,
+including negative and unresolved results.
 
 ---
 
@@ -663,29 +742,29 @@ event, binding the persisted execution block to the exact envelope that governed
 
 The gate is split around the venue quote (`veridex/policy/gate.py`):
 
-- **Pre-quote** (`evaluate_pre_quote`, `gate.py:96-125`): kill-switch, circuit-breaker state,
+- Pre-quote (`evaluate_pre_quote`, `gate.py:96-125`): kill-switch, circuit-breaker state,
   sealed-edge pre-screen, stake cap, live-only stake cap, venue allowlist, market allowlist,
   per-run order cap, cooldown, agent eligibility. All cheap, deterministic facts, all checked
-  **before any venue I/O**. A pre-quote deny emits a `phase="pre_quote"` POLICY_RESULT and skips
+  before any venue I/O. A pre-quote deny emits a `phase="pre_quote"` POLICY_RESULT and skips
   the quote entirely (`veridex/execution/runner.py:334-358`).
-- **Post-quote** (`evaluate_post_quote`, `gate.py:128-154`): quote staleness, book-depth
+- Post-quote (`evaluate_post_quote`, `gate.py:128-154`): quote staleness, book-depth
   liquidity (`quoted_size < stake` denies), *real* slippage against the sealed reference price,
   forward `executable_edge_bps` at the actual quoted price, max price, stake. The
   price-dependent facts that only exist once a quote does. A clean pass at or above
   `human_approval_threshold` escalates to `REQUIRES_HUMAN` instead of auto-approving.
 
-**Why two phases.** (1) Don't pay venue latency. Or reveal intent to a venue. For an order that
+Why two phases. (1) Don't pay venue latency. Or reveal intent to a venue. For an order that
 deterministic policy would kill anyway. (2) The split *fixed a real inert-gate bug*: the earlier
 single-pass engine was fed `slippage_bps=0` by the runner, so the slippage rule could never fire
 (`gate.py:5-8`). Post-quote now receives slippage computed from the actual quote vs the sealed
 entry price (`runner.py:186-203, 365`) and the forward edge at the actual price (`runner.py:366`).
 
-Both phases collect **all** failing reason codes (never short-circuit) from a single named-literal
+Both phases collect all failing reason codes (never short-circuit) from a single named-literal
 vocabulary (`veridex/policy/engine.py:18-35`), so a deny always explains itself completely.
 
 ### 6.3 The circuit breaker: a pure, frozen state machine
 
-`CircuitBreaker` (`veridex/policy/circuit_breaker.py:41-139`) is an **immutable** (frozen
+`CircuitBreaker` (`veridex/policy/circuit_breaker.py:41-139`) is an immutable (frozen
 pydantic) CLOSED/OPEN/HALF_OPEN state machine. Every transition returns a *new* instance. `record_failure` (opens at `threshold` consecutive failures, anchoring the cooldown at the
 injected `now`), `record_success` (a HALF_OPEN probe success fully closes), `resolve` (the
 time-based OPEN→HALF_OPEN recovery. Time is always injected, never a wall clock), `start_probe`
@@ -695,10 +774,10 @@ without clocks or sleeps. The mutable bit lives in one place: `BreakerCell`
 (`veridex/execution/runner.py:82-100`) threads the current immutable state through a path run,
 reassigning it on each transition. A mid-path trip therefore blocks all remaining proposals.
 
-**Single authority.** The breaker never decides anything on its own, and neither does the runner:
+Single authority. The breaker never decides anything on its own, and neither does the runner:
 the policy gate alone reads `breaker.allows()` and mints the `circuit_open` deny reason
 (`gate.py:102-105`). The runner only *constructs and threads* the cell and updates it around
-**executed** outcomes. A real live fill/failure; a policy denial never reaches a receipt and so
+executed outcomes. A real live fill/failure; a policy denial never reaches a receipt and so
 can never trip the breaker (`runner.py:62-73, 454-464`). This is enforced by a source-level test
 that greps the runner: `".allows(" not in src` and `"circuit_open" not in src`
 (`tests/test_policy_gate.py:155-165`, `test_runner_has_no_second_authority`). There is exactly one
@@ -706,34 +785,37 @@ gate, and it cannot silently grow a shadow twin.
 
 ### 6.4 The execution path: strictly downstream of the seal
 
-`run_execution_lane` (`veridex/execution/runner.py:206-501`) turns a **sealed** run into
+`run_execution_lane` (`veridex/execution/runner.py:206-501`) turns a sealed run into
 policy-gated execution attempts:
 
-1. **Proposal selection is sealed-only.** `value_proposals`
+1. Proposal selection is sealed-only. `value_proposals`
    (`veridex/strategies/value.py:110-177`) selects rows with `valid is True` and law
-   `recomputed_edge_bps ≥ min_edge_bps`; `market_key`/`side` come from the sealed action bytes,
-   the sealed entry price/probability from the sealed tick snapshot, `kelly_fraction` from the
-   sealed law output. It never reads a claimed edge, a confidence, or a venue quote as fair value.
-2. **Stake sizing is half-Kelly under the cap** (`_size_stake`, `runner.py:162-183`):
+   `recomputed_edge_bps ≥ min_edge_bps`. The sealed action supplies `market_key` and `side`. The
+   sealed tick supplies entry price and probability. The sealed law result supplies
+   `kelly_fraction`. The function never reads a claimed edge, confidence, or venue quote as fair
+   value.
+2. Stake sizing is half-Kelly under the cap (`_size_stake`, `runner.py:162-183`):
    `0.5 × kelly × bankroll`, capped at `max_stake`, NaN-guarded, with a small deterministic
    fallback when the law advised no sizing. Sizing affects only execution. It is not a score.
-3. **Quote-size coupling.** The quote is priced with `for_size=stake`, the same variable that later
+3. Quote-size coupling. The quote is priced with `for_size=stake`, the same variable that later
    constructs the `Order` (`runner.py:362-364, 426-432`). The slippage and executable edge the
    post-quote gate acts on therefore reflect exactly the size that submits; there is no
    gate-approves-one-size-fills-another gap. Pinned by
    `tests/test_execution_safety_gates.py:154` (`test_quote_priced_for_the_size_that_submits`).
-4. **Mode branching**: `DENIED` → record rejected, no submit; `REQUIRES_HUMAN` → parked
-   `awaiting_human` for the operator-audited resolution path (`resolve_approval`,
-   `runner.py:509-733`, which re-checks law + the *current* envelope + eligibility before any
-   submit and always emits a non-scoring approval-audit event); `paper` → no submit at all;
-   `dry_run` → a simulated receipt built directly, never touching the submit path
-   (`runner.py:434-442`); `live_guarded` → real `submit_order` → poll-until-terminal → recorded
-   receipt (§8.2).
-5. **Lifecycle legality.** Every record walks the explicit transition table
+4. Mode branching. Each mode has one result:
+
+   - `DENIED` records a rejection and does not submit.
+   - `REQUIRES_HUMAN` records `awaiting_human`. `resolve_approval` checks the law, current policy,
+     and eligibility before submission (`runner.py:509-733`).
+   - `paper` does not enter the execution path.
+   - `dry_run` creates a simulated receipt without calling the submission path
+     (`runner.py:434-442`).
+   - `live_guarded` calls `submit_order`, waits for a final state, and records the receipt (§8.2).
+5. Lifecycle legality. Every record walks the explicit transition table
    (`veridex/execution/models.py:48-73`); an illegal skip/backward transition raises
    (`models.py:134-155`).
 
-**Failure isolation.** In the standalone runner, execution starts only after sealing, verification,
+Failure isolation. In the standalone runner, execution starts only after sealing, verification,
 and anchoring. An execution error, such as a venue outage or an adapter that is not connected,
 returns the intact proof with `receipts=[]`. The proof can already have an on-chain anchor. The
 non-sealed `ops` channel records the cause (`veridex_agent/run.py:414-432`; pinned by
@@ -747,10 +829,10 @@ execution failure can degrade execution; it can never vaporize a proof.
 ### 7.1 Price-unit rule: Veridex uses decimal odds
 
 Venues price in incompatible native units. Polymarket's book is denominated in share prices
-`q ∈ (0,1)`; other books quote implied odds. The trust core consumes exactly one unit: **decimal
-odds** (`veridex/law/edge.py` computes `p·price − 1`; the policy gate and the UI read the same
+`q ∈ (0,1)`; other books quote implied odds. The trust core consumes exactly one unit: decimal
+odds (`veridex/law/edge.py` computes `p·price − 1`; the policy gate and the UI read the same
 unit). Adapters convert native prices to decimal prices exactly once at the venue boundary,
-once, and the native value survives only as an **audit** field.
+once, and the native value survives only as an audit field.
 
 The quote contract requires this (`veridex/venues/base.py:43-69`): `Quote.price` is decimal odds
 for the cost to fill `for_size`, not a midpoint.
@@ -765,18 +847,17 @@ prevent this error.
 
 ### 7.2 An adapter must declare `real_venue_quote`
 
-The POLICY_RESULT payload's `real_venue_quote` flag is set from exactly one input: an explicit
-class marker, `PROVIDES_REAL_VENUE_QUOTE = True`, that only a genuine real-venue adapter declares
-(`veridex/venues/polymarket.py:350-354`); the path reads it fail-closed via
-`_is_real_venue_quote` (`veridex/execution/runner.py:75-110`). It is **never inferred from the
-presence of a number**: the offline `FakeVenueAdapter` returns a perfectly plausible fixed 2.05
-decimal price, and its quotes still read `real_venue_quote: false`
+The POLICY_RESULT payload reads `real_venue_quote` from one explicit class marker,
+`PROVIDES_REAL_VENUE_QUOTE = True` (`veridex/venues/polymarket.py:350-354`). Only a real venue
+adapter can declare it. `_is_real_venue_quote` reads the marker and fails closed
+(`veridex/execution/runner.py:75-110`). The offline `FakeVenueAdapter` returns a fixed 2.05 decimal
+price, but its quotes still read `real_venue_quote: false`
 (`tests/test_execution_safety_gates.py:260-281`). A future adapter that wants the flag must
 declare it and meet the live-path requirements in section 9.
 
 ### 7.3 The frontend display gate
 
-An edge number renders **only** when a genuine venue quote backs it:
+An edge number renders only when a genuine venue quote backs it:
 `hasRealVenueQuote(s) = s.real_venue_quote === true && venue_decimal_price != null &&
 executable_edge_bps != null` (`apps/web/lib/edge-gate.ts:16-18`). The gate keys on the
 real-quote *signal*, never merely "a number is non-null". A Fake/paper quote's numbers must
@@ -784,10 +865,10 @@ never be presented as edge (`edge-gate.ts:1-7`). Fail-closed: any missing piece 
 
 ### 7.4 Mispricing gap and executable edge are separate values
 
-- **Mispricing gap** (`mispricing_gap_bps`, `veridex/execution/legibility.py:41-57`) =
+- Mispricing gap (`mispricing_gap_bps`, `veridex/execution/legibility.py:41-57`) =
   `fair_prob_bps − round(10000/venue_decimal_price)`. A *probability-space dislocation*.
   Explanatory only; never labeled "edge," never scored.
-- **Executable edge** (`veridex/law/edge.py:30-47`) = `round((p·price − 1)·10000)`. An
+- Executable edge (`veridex/law/edge.py:30-47`) = `round((p·price − 1)·10000)`. An
   *expected-value* quantity at the actual venue price, for the size that submits. It gates
   execution; it is never a score.
 
@@ -802,18 +883,16 @@ verbatim.
 The judge demo records the data source at every step
 (`scripts/demo_phase2d.py`):
 
-- The shipped synthetic pack **self-labels** in its own manifest: `capture.synthetic: true` +
-  `capture.provenance: "synthetic-illustrative"` (`demo_phase2d.py:143-148`). Stamped into
-  `pack.json`, outside the data-file `content_hash` scope so run ids stay stable.
-- `_pack_provenance` (`demo_phase2d.py:152-181`) reads the label **coherently and fail-safe**:
-  synthetic is derived from the bool OR the provenance string (the two can never disagree in the
-  caveat-dropping direction). A marked non-synthetic pack reads as captured odds, but still as
-  "a paper/backtest signal, NOT a live-executed real-money edge." An **unmarked pack**
-  reads `"unknown-provenance"`** with a cautious caveat. It is never silently promoted to
+- The synthetic pack records `capture.synthetic: true` and
+  `capture.provenance: "synthetic-illustrative"` in `pack.json` (`demo_phase2d.py:143-148`). These
+  fields stay outside the data-file `content_hash`, so they do not change run IDs.
+- `_pack_provenance` (`demo_phase2d.py:152-181`) reads the label and fails closed.
+  It treats the pack as synthetic if either the Boolean field or provenance text says synthetic.
+  A marked non-synthetic pack reads as captured odds, with the paper or backtest limit. An
+  unmarked pack reads `"unknown-provenance"` with a warning. It is never promoted to
   "real"/"captured" (`demo_phase2d.py:163-165, 180-181`).
-- The resulting caveat rides **inline with every CLV number** on all three interfaces. Manifest run
-  entry, printed console summary, pack capture block (`demo_phase2d.py:16-22, 68-74`). So a demo
-  CLV can never be quoted apart from the fact that its odds are illustrative.
+- The manifest entry, console summary, and pack block show the data label beside each CLV value
+  (`demo_phase2d.py:16-22, 68-74`).
 
 ---
 
@@ -827,12 +906,12 @@ methods. `quote_market(market_ref, for_size)`, `submit_order`, `get_order_status
 `ExecutionReceipt`. HTTP imports must be lazy inside the async methods so importing any adapter
 module is offline-safe.
 
-**Fill rules** are part of the interface:
+Fill rules are part of the interface:
 
-- `Order.tif` is `Literal["FAK", "FOK"]`. **GTC is unrepresentable** for this path
+- `Order.tif` is `Literal["FAK", "FOK"]`. GTC is unrepresentable for this path
   (`base.py:72-97`); `client_order_id` is a required idempotency identity.
 - `poll_order_terminal` (`base.py:187-225`) polls until a *terminal* native status or timeout, and
-  on timeout returns the **last observed status unchanged. It never fabricates a fill**. A
+  on timeout returns the last observed status unchanged. It never fabricates a fill. A
   non-terminal status surviving to the receipt boundary maps to `UNRESOLVED`
   (`map_venue_status`, `base.py:150-184`). `UNRESOLVED` means that the final state is unknown. An
   UNRESOLVED live receipt counts as an executed *failure* for the breaker
@@ -841,43 +920,41 @@ module is offline-safe.
 - Elapsed time accumulates from `interval_s`, not a wall clock, so an injected no-op sleep makes
   polling deterministic in tests.
 
-A second adapter skeleton (`veridex/venues/sx_bet.py`) exists behind the same interface: its
-`FakeVenueAdapter` (`sx_bet.py:85+`) is the deterministic offline venue (fixed 2.05 decimal price,
-constructor-controlled fill/partial/reject/pending behavior) used by dry-run and the whole offline
-suite; the real SX adapter remains a config-gated skeleton. The interface, not the venue, is the
-product interface: more venues arrive behind the same fail-closed contract.
+`veridex/venues/sx_bet.py` contains a second adapter skeleton. Its `FakeVenueAdapter`
+(`sx_bet.py:85+`) is the fixed offline venue used by dry-run and offline tests. The constructor
+selects fill, partial, reject, or pending behavior and returns a 2.05 decimal price. The real SX
+adapter remains disabled by configuration. Future venue adapters must follow the same contract.
 
 ### 8.2 Polymarket: read and write
 
 `PolymarketAdapter` (`veridex/venues/polymarket.py:331-615`) is bound at construction to a
 resolved market + side + default size, with an injected book client (read) and optionally a write
-client. Two distinct upstream clients serve it: market *resolution* uses the public Gamma API
-(§8.3); the *order book and orders* use a **vendored, pinned, MIT-licensed Polymarket CLOB
-client** kept in-repo under `veridex/venues/_vendor/polymarket_clob/` (import-path rewrites only,
-no logic changes; provenance, file mapping, and license documented in
-`veridex/venues/_vendor/README.md`). Vendoring means the exact reviewed bytes ship with the repo
+client. Market resolution uses the public Gamma API (§8.3). Order-book reads and orders use the
+pinned, MIT-licensed Polymarket CLOB client under
+`veridex/venues/_vendor/polymarket_clob/`. The local copy changes import paths only. Its source,
+file mapping, and license are in `veridex/venues/_vendor/README.md`. The reviewed bytes ship with the repo
 rather than floating on a pip dependency.
 
-**Read path** (`polymarket.py:392-468`): fetch the book for the side's token, parse levels
-tolerantly (malformed/zero-size levels dropped, `polymarket.py:175-195`), sort the ask ladder via
-the vendored order-book class (consumed only for its snapshot sort; its hazardous helpers with
-latent empty-book `IndexError`s are deliberately avoided, `polymarket.py:446-468`), then walk the
-ladder to a size-weighted average native fill price for `for_size` shares (`_fill_to_size`,
-`polymarket.py:198-227`) and convert **once** to decimal odds. An empty/one-sided/unfillable book
+The read path fetches the book for one side's token (`polymarket.py:392-468`). It drops malformed
+levels and levels with zero size (`polymarket.py:175-195`). It uses the local order-book class to
+sort the snapshot, but does not call helpers that fail on an empty book
+(`polymarket.py:446-468`). `_fill_to_size` walks the ladder and calculates the average native fill
+price for `for_size` shares (`polymarket.py:198-227`). The adapter converts that value to decimal
+odds once. An empty, one-sided, or too-small book
 returns an explicit no-price result: `price=0.0` (the sentinel that the edge law treats as no edge),
 `size=0.0`, `native_price=None`. It does not return a midpoint or a fabricated price
 (`polymarket.py:422-433`).
 
-**Write path** (fail-closed by default): `get_order_status` requires
+Write path (fail-closed by default): `get_order_status` requires
 `settings.polymarket_write_enabled` (default false); a real `submit_order`/`cancel_order`
-also requires `dry_run=False` (the safe default is `True`) **and** an injected write
+also requires `dry_run=False` (the safe default is `True`) and an injected write
 client. The `_require_armed` triple gate (`polymarket.py:498-511`). When armed:
 
 - Submit converts decimal odds → native share price → tick-rounded (`polymarket.py:530-533`), with
-  a defense-in-depth guard: a native price outside `(0,1)` refuses **before the wire**
+  a defense-in-depth guard: a native price outside `(0,1)` refuses before the wire
   (`polymarket.py:534-540`). The venue would also reject it, but the money path never relies on
   the wire to catch a pathological price. Orders go out FAK.
-- Status reads the **real matched fill** from the venue's order record: `filled_size` is
+- Status reads the real matched fill from the venue's order record: `filled_size` is
   `size_matched`, `native_price` the matched price (audit), `price` its decimal inverse. The
   request size is never echoed as a fill (`_order_status_from_raw`, `polymarket.py:297-323`).
   Reconciliation trusts the matched-size *number* over the status *label*
@@ -892,63 +969,51 @@ such as `"1X2|home|full"`, `"1X2|away|full"`, `"1X2|draw|full"`, or `"OU|<line>|
 on-chain identifiers. `ResolvedMarket` contains the condition id, yes/no token ids, tick size, and
 `draw_market` flag; `polymarket_resolver.py:130-149`).
 
-This code was **checked against the live Gamma API** (T13b,
+This code was checked against the live Gamma API (T13b,
 `polymarket_resolver.py:8-30`): a World Cup fixture slug names an *event* containing many markets.
-1X2 is **three separate binary Yes/No markets** ("Will Portugal win…", "…end in a draw?", "Will
-Croatia win…"); the O/U totals ladder lives on the **sibling `-more-markets` event**, so an OU
-lookup fetches that event and never falls back across events (`_lookup_slug`,
-`polymarket_resolver.py:312-320`). Selection rules:
+1X2 uses three separate Yes/No markets. One covers each team and one covers the draw. The O/U
+totals ladder lives on the sibling `-more-markets` event. An OU lookup fetches that event and does
+not fall back across events (`_lookup_slug`, `polymarket_resolver.py:312-320`). Selection rules:
 
-- `1X2|home` / `1X2|away` match the "Will \<TEAM\> win…" market **by normalized team name**
+- `1X2|home` / `1X2|away` match the "Will \<TEAM\> win…" market by normalized team name
   (accent-stripped, punctuation-collapsed, alias-mapped. "USA" → "United States", "Bosnia &
   Herzegovina" ≡ "Bosnia and Herzegovina"; `_normalize_team` + `_TEAM_ALIASES`,
   `polymarket_resolver.py:86-127`), never positionally. Missing team identity fails closed.
 - `1X2|draw` selects the "…end in a draw?" market and flags it `draw_market=True`; a live
-  `side="draw"` maps to that market's **YES** token (DRAW = YES on the draw binary), and
+  `side="draw"` maps to that market's YES token (DRAW = YES on the draw binary), and
   `side="draw"` on any *other* market raises rather than routing to a wrong YES
   (`side_to_token`, `polymarket_resolver.py:194-203`).
-- `OU|<line>` matches the numeric line on **full-match** markets only. Half/period totals and
+- `OU|<line>` matches the numeric line on full-match markets only. Half/period totals and
   single-team totals are excluded by pattern (`_match_ou`, `polymarket_resolver.py:414-449`).
-- **The cardinal rule**: zero matches, more than one match, an unknown ref type, an unsupported
+- Zero matches, multiple matches, an unknown reference type, an unsupported
   period, or any malformed field ⇒ `MarketUnavailable` (`polymarket_resolver.py:152-158,
-  323-374`). The resolver **never guesses a token**. A wrong selection would route a real order
+  323-374`). The resolver never guesses a token. A wrong selection would route a real order
   to the wrong outcome.
 
 ### 8.4 Fixed away-side token error
 
-**What was latent.** Before the fix, one shared label vocabulary served both "which outcome label
-does this market carry?" and "which side does the caller want to bet?" The `"away"` value was in
-the NO-labels set because the code treated home/away as yes/no. But `1X2|away` resolves the *away-team-WIN*
-market. "Will \<away team\> win…?". Where **YES = the away team wins**. Mapping the bet side
-`"away"` to the NO token therefore routed an away bet to the **away-LOSES** token: a live order
-that would have bought the exact opposite of the intended position, with real money.
+Before the fix, one label set described both the market outcome and the requested bet side. The
+code placed `"away"` in the NO set because it treated home and away as Yes and No. However,
+`1X2|away` resolves the market that asks whether the away team will win. Its YES token means the
+away team wins. The old mapping sent an away bet to the away-loses token.
 
-**How it was caught.** A reviewer compared the resolver with the live market structure before the
-live path was connected. The error did not affect money.
+A reviewer found the error by comparing the resolver with the live market structure before the
+write path was connected. No order used the bad mapping.
 
-**Root cause.** One vocabulary serving two meanings: *outcome labels* (the literal strings a
-market carries. Always Yes/No or Over/Under in the target families; no target market uses
-"Home"/"Away" as an outcome label) vs *bet sides* (what a caller asks to buy. Where each 1X2 side
-resolves to its own per-team market whose YES outcome is that team winning).
+The fix gives each meaning its own label set. `_OUTCOME_YES_LABELS` and `_OUTCOME_NO_LABELS` parse
+market labels. `_SIDE_YES_LABELS` and `_SIDE_NO_LABELS` map the requested side to a token
+(`veridex/venues/polymarket_resolver.py:64-81`). End-to-end tests in
+`tests/test_polymarket_resolver.py` cover the away side.
 
-**The fix.** Decoupled label sets with the warning written into the source:
-`_OUTCOME_YES_LABELS = {yes, over}` / `_OUTCOME_NO_LABELS = {no, under}` (used only by the market
-parser) vs `_SIDE_YES_LABELS = {yes, over, home, away}` / `_SIDE_NO_LABELS = {no, under}` (used
-only by `side_to_token`), under a comment block that names the bug: "a real-money side↔token bug
-lived in the overlap … conflating them inverts a live away order"
-(`veridex/venues/polymarket_resolver.py:64-81`). Plus end-to-end resolve→token regression tests in
-`tests/test_polymarket_resolver.py`, so the swap can never silently return.
-
-**Why it matters.** Every safety gate in §9 protects against *acting when you shouldn't*. This bug
-was a different error: acting on the wrong token after passing the safety checks. This is why the resolver's
-fail-closed posture (never guess, raise `MarketUnavailable`) is treated as a money gate, not a
-data-quality nicety.
+The safety checks in §9 decide whether an order may run. The resolver decides which token the
+order uses. A selection error can pass every later safety check, so the resolver raises
+`MarketUnavailable` instead of guessing.
 
 ### 8.5 Write preflight: three-state result and `live_ready`
 
 `run_preflight` (`veridex/venues/polymarket_preflight.py:175-370`) evaluates every real-order
-precondition as a NAMED check with a **tri-state** verdict: `ok ∈ {True, False, None}`, where
-`None` means **"operator must verify. This code cannot"** (`PreflightCheck`,
+precondition as a NAMED check with a tri-state verdict: `ok ∈ {True, False, None}`, where
+`None` means "operator must verify. This code cannot" (`PreflightCheck`,
 `polymarket_preflight.py:87-99`). Checks: `market_mapped`, `wallet_funded_usdc`,
 `usdc_allowance`, `ctf_approval_exchange`, `ctf_approval_neg_risk`, `sig_type`,
 `egress_reachable`, `kill_switch_ready`, `liquidity` (the only quote-dependent check. Skipped
@@ -958,19 +1023,19 @@ with zero quote I/O when any cheap check fails, `polymarket_preflight.py:330-344
 Two verdict aggregates with deliberately different semantics
 (`polymarket_preflight.py:363-370`):
 
-- `report.ok` = AND over every check *with a boolean verdict*. **`ok=None` items are excluded**,
+- `report.ok` = AND over every check *with a boolean verdict*. `ok=None` items are excluded,
   so `ok=True` can NEVER arm live (it does not mean the operator confirmed anything).
 - `live_ready` = `ok` AND `ctf_approval_neg_risk is True` AND `operator_fak_smoke is True`. Both
-  operator-verify checks must be **explicitly** confirmed. Fail-closed default: `False`.
+  operator-verify checks must be explicitly confirmed. Fail-closed default: `False`.
 
-**The bug this tri-state fixed.** The neg-risk exchange is a separate contract needing its own
-ERC-1155 approval, and the vendored balance-allowance interface **cannot distinguish it**. It has
+The bug this tri-state fixed. The neg-risk exchange is a separate contract needing its own
+ERC-1155 approval, and the vendored balance-allowance interface cannot distinguish it. It has
 no neg-risk selector. An earlier version returned a boolean "pass" for that check, which merely
-mirrored the regular-exchange approval and **fabricated a pass** for an operator who had approved
+mirrored the regular-exchange approval and fabricated a pass for an operator who had approved
 the regular exchange but not the neg-risk one. The fix uses `ok=None` with an
 explanation in the detail string, operator-suppliable as an explicit `True`/`False`
 (`polymarket_preflight.py:278-299`). The 1-share FAK smoke is likewise recorded pending and
-**never auto-run** (`polymarket_preflight.py:352-361`); it is a human decision by design
+never auto-run (`polymarket_preflight.py:352-361`); it is a human decision by design
 (`scripts/polymarket_smoke.py`, gated by `POLYMARKET_SMOKE=yes` + `POLYMARKET_WRITE_ENABLED`. deliberate friction; `docs/operator-runbook.md`).
 
 ---
@@ -991,35 +1056,33 @@ An unmapped pair raises rather than guessing (`mode_ladder_label`,
 | live × dry_run | Dry Run |
 | live × live_guarded | Live Guarded |
 
-A replay can never read as "Live"; a dry run can never read as an executed order. Defaults are
-safe throughout: the Polymarket adapter constructs `dry_run=True`
-(`veridex/venues/polymarket.py:366`), writes are disabled unless `POLYMARKET_WRITE_ENABLED` is
-set, Studio deploys default `execution_mode="paper"` (`veridex/deploy/preflight.py:93`), and the
-standalone runner's non-paper default is `dry_run` (`veridex_agent/run.py:342`). The safe state is
-the state you get by doing nothing.
+A replay cannot read as "Live," and a dry run cannot read as an executed order. The Polymarket
+adapter starts with `dry_run=True` (`veridex/venues/polymarket.py:366`). Writes stay disabled until
+an operator sets `POLYMARKET_WRITE_ENABLED`. Studio defaults to `execution_mode="paper"`
+(`veridex/deploy/preflight.py:93`). The standalone runner defaults non-paper runs to `dry_run`
+(`veridex_agent/run.py:342`).
 
 ### 9.2 The full conjunction for one real order
 
-A real Polymarket order requires **every** clause below; missing any one degrades the run to a
+A real Polymarket order requires every clause below; missing any one degrades the run to a
 dry simulation:
 
-1. **`execution_mode == LIVE_GUARDED` is the first condition.** The route selector arms
+1. `execution_mode == LIVE_GUARDED` is the first condition. The route selector arms
    only inside `if execution_mode == ExecutionMode.LIVE_GUARDED and _live_arm_gate(live_deps) is
    None:` (`veridex/competition/service.py:191-210`). Any other mode, including `paper` or a future
    fourth `ExecutionMode` value, uses the Fake-adapter dry route. A parametrized test supplies
    unexpected mode values with fully
    armed deps and asserts no arming (`tests/test_service_live_path.py:258`).
-2. **Operator-supplied `LiveExecutionDeps`** (`service.py:97-126`). The armed real-venue adapter
+2. Operator-supplied `LiveExecutionDeps` (`service.py:97-126`). The armed real-venue adapter
    bundle. Absent (the default `None`) ⇒ degrade, reason `missing_live_deps`.
-3. **`live_ready is True`**. The preflight verdict that itself requires the two explicit operator
+3. `live_ready is True`. The preflight verdict that itself requires the two explicit operator
    confirmations (§8.5). Not `True` ⇒ degrade, reason `live_ready_false`.
-4. **A genuine real-venue adapter**. The `PROVIDES_REAL_VENUE_QUOTE` marker check
+4. A genuine real-venue adapter. The `PROVIDES_REAL_VENUE_QUOTE` marker check
    (`service.py:152-153`). A Fake ⇒ degrade, reason `non_real_adapter`.
-5. **The adapter's own second lock.** Even a routed order must pass `_require_armed` inside the
+5. The adapter's own second lock. Even a routed order must pass `_require_armed` inside the
    adapter. Write-enabled AND `dry_run=False` AND an injected write client
-   (`veridex/venues/polymarket.py:498-511`). **The money gate does not trust the routing layer**:
-   two independent locks (route + adapter) must both open.
-6. **Run-time guards**: an OPEN breaker denies pre-quote with **zero venue I/O**
+   (`veridex/venues/polymarket.py:498-511`). The route and adapter locks must both open.
+6. Run-time guards. An OPEN breaker denies pre-quote with zero venue I/O
    (`veridex/policy/gate.py:102-105`; end-to-end at `tests/test_service_live_path.py:338`); the
    live-only `max_stake_live_guarded` cap applies (`gate.py:110-113`;
    `tests/test_execution_safety_gates.py:231-258` proves it engages live and not on dry-run);
@@ -1031,10 +1094,10 @@ outcome and the recorded reason can never disagree (single authority again, at t
 
 ### 9.3 No HTTP path passes live deps
 
-`POST /competitions/{id}/start` calls `start_competition(...)` with **no `live_deps` argument**
-(`veridex/api/router.py:885`). The parameter exists only on the Python API
-(`service.py:300-307`). Real money is therefore **operator-direct-only, because the code requires it**: an
-operator must build the armed adapter and the preflight verdict in code and hand them to
+`POST /competitions/{id}/start` calls `start_competition(...)` with no `live_deps` argument
+(`veridex/api/router.py:1525`). The parameter exists only on the Python API
+(`service.py:300-307`). Only an operator can start the real-money path. The operator must build the
+armed adapter and preflight verdict in code and hand them to
 `start_competition` directly (`docs/operator-runbook.md`, step B6). No HTTP request, no deployed
 agent, and no LLM proposal can arm the live path, because the arming inputs simply do not exist on
 any wire interface.
@@ -1052,12 +1115,12 @@ each reason by `tests/test_service_live_path.py:393-449`.
 
 ### 9.5 Status: no real order has ever been placed
 
-The path is built and tested, and reviewers tried to find safety errors. **No real-money order has
-been placed.** A human operator must choose to run the first one-share FAK smoke. It has
+The path is built and tested, and reviewers tried to find safety errors. No real-money order has
+been placed. A human operator must choose to run the first one-share FAK smoke. It has
 deliberate friction (env-gated script, wallet funding, on-chain approvals, then explicitly setting
 `neg_risk_approved=True` / `fak_smoke_passed=True` into the preflight). The full sequence is
 `docs/operator-runbook.md` Part B. The runbook defines the acceptance rule: a
-smoke that comes back `dry_run` means the path was *not armed* and counts as a **failed** smoke,
+smoke that comes back `dry_run` means the path was *not armed* and counts as a failed smoke,
 never a pass.
 
 ---
@@ -1067,7 +1130,7 @@ never a pass.
 The Arena and its replay and verification code do not depend on one strategy. SharpMomentum v2 is
 one strategy in the set. This section gives more detail because it exercises the propose-only
 contract. The set also includes
-the `CumulativeDriftAgent` (the agent behind the featured 18-fixture real-data result, §12.6), the
+the `CumulativeDriftAgent` (the agent behind the featured 18-fixture real-data result, §12.2), the
 market-making / QuoteGuard maker, and LLM-proposer variants. Every one of them only *proposes*; the
 law scores them all the same way.
 
@@ -1090,75 +1153,73 @@ naive. It false-positives on ordinary volatility that merely ends higher than it
 
 ### 10.3 SharpMomentum v2 line-movement detector
 
-`SharpMomentumStrategy` (`momentum.py:251-433`) is a **false-positive-controlled line-movement
-shock detector**, not an oracle. Per `(market_key, side)`, each tick flows through six stages
+`SharpMomentumStrategy` (`momentum.py:251-433`) is a false-positive-controlled line-movement
+shock detector, not an oracle. Per `(market_key, side)`, each tick flows through six stages
 (`_score_side`, `momentum.py:325-372`; the pure math in `veridex/strategies/sharp_stats.py`):
 
-1. **Logit-space level**. `logit(p) = ln(p/(1−p))`, symmetric-epsilon-clamped
-   (`sharp_stats.py:41-54`; `_LOGIT_EPS = 1e-6` is deliberately sane-sized so a glitchy 0/1 feed
-   tick clamps to a bounded value instead of a massive synthetic jump the detector would mistake
-   for a sharp move, `sharp_stats.py:26-31`). *Why logit:* probabilities move additively in
-   log-odds, linearizing a move's "distance" regardless of starting level. A 2%→3% move and a
+1. Logit-space level. `logit(p) = ln(p/(1−p))` uses a symmetric clamp
+   (`sharp_stats.py:41-54`). `_LOGIT_EPS = 1e-6` keeps a bad 0 or 1 feed value from creating a large
+   false jump (`sharp_stats.py:26-31`). Probabilities move additively in log odds, which makes the
+   move size comparable across starting levels. A 2%→3% move and a
    50%→51% move are not the same event, and logit space says so.
-2. **EWMA smoothing** of the level (`s = α·x + (1−α)·s_prev`, applied incrementally,
+2. EWMA smoothing of the level (`s = α·x + (1−α)·s_prev`, applied incrementally,
    `momentum.py:343-345`) denoises single-tick spikes; the per-tick *movement* is the smoothed
    delta.
-3. **Robust z-score** of the latest movement vs its own history: median/MAD with the 1.4826
+3. Robust z-score of the latest movement vs its own history: median/MAD with the 1.4826
    consistency constant, and the scored point excluded from its own reference
    (`robust_z`, `sharp_stats.py:83-111`). Median/MAD has a 50% breakdown point. A lone outlier in
-   the window cannot corrupt the estimate the way a mean/std z would be corrupted. The **scale
-   floor** matters for sports: a perfectly flat market has MAD = 0, and an unfloored z would
+   the window cannot corrupt the estimate the way a mean/std z would be corrupted. The scale
+   floor matters for sports: a perfectly flat market has MAD = 0, and an unfloored z would
    return 0.0 and miss a flat market that suddenly changes price. The floor
    turns that jump into a finite, large z.
-4. **Directional Page-Hinkley** change-point confirmation on the smoothed level
+4. Directional Page-Hinkley change-point confirmation on the smoothed level
    (`PageHinkley`, `sharp_stats.py:114-168`). The original implementation returned one Boolean
-   value that meant "a change-point fired." A **downward** change-point could therefore confirm an
-   **upward** action. The fix makes direction part of the return type
-   (`Literal["up","down"] | None`, `sharp_stats.py:38`), with the guard written into the class
-   docstring ("a downward change-point can never be read as confirmation of an upward move") and a
-   dedicated regression: a down-then-up bounce never fires the up side
-   (`tests/test_momentum_v2.py:119`). The v2 gate requires `ph_dir == "up"` exactly
+   value that meant "a change-point fired." A downward change-point could therefore confirm an
+   upward action. The return type now includes direction through
+   `Literal["up","down"] | None` (`sharp_stats.py:38`). The class rejects a downward change as
+   proof of an upward move. A regression test confirms that a down-then-up bounce does not fire
+   the up side (`tests/test_momentum_v2.py:119`). The v2 gate requires `ph_dir == "up"` exactly
    (`momentum.py:368-369`).
-5. **Persistence confirmation**. At least 2 of the last 3 smoothed movements share the shock's
+5. Persistence confirmation. At least 2 of the last 3 smoothed movements share the shock's
    direction AND their cumulative logit move clears `persistence_logit`
    (`_persists_up`, `momentum.py:313-323`; the 2-of-3 constants are fixed invariants, not knobs,
-   `momentum.py:244-248`). The gates compose with **AND, not OR**: a lone PH trip (single spike)
+   `momentum.py:244-248`). Both gates must pass. A lone PH trip (single spike)
    or lone persistence run (slow drift) is not enough. The false-positive reduction *is* the
    point (`momentum.py:365-371`).
-6. **Warmup, min-samples, and cooldown**: no action before `warmup_ticks` observed; no z before
+6. Warmup, min-samples, and cooldown. No action occurs before `warmup_ticks`; no z occurs before
    `min_movements` per-side samples; a fired market is suppressed for `cooldown_ticks`
    (`momentum.py:355-359, 409-413`). Strongest z wins per tick, deterministic tie-break
    (`momentum.py:417-418`).
 
-**All ten behavioral parameters enter `config_hash`**. Alpha, z_threshold, ph_delta, ph_lambda,
+All ten behavioral parameters enter `config_hash`. Alpha, z_threshold, ph_delta, ph_lambda,
 cooldown_ticks, warmup_ticks, min_movements, lookback, scale_floor, persistence_logit
 (`sharp_momentum_agent`, `momentum.py:488-499`; pinned by
 `tests/test_momentum_v2.py:254`). Same config ⇒ same sealed identity ⇒ reproducible backtests.
 
-The market universe is gated to **clean families**. 1X2 and totals; player props are deferred
+The market universe is gated to clean families. 1X2 and totals; player props are deferred
 (noisier, less liquid price processes). Via `is_clean_family` and the `CLEAN_FAMILY_PREFIXES`
 tuple, which now includes the real TxLINE totals key `OVERUNDER_PARTICIPANT_GOALS` after the
-real-data run exposed its absence (`momentum.py:213-232`; §12.3).
+real-data run exposed its absence (`momentum.py:213-232`; §12.2).
 
 ### 10.4 Source and validation
 
 The design is grounded in the line-movement literature. The claim class is "sharp, sustained
 repricing carries information about the closing line" (Simon 2024, *Management Science*), not
-"this model predicts soccer." Validation is by **operating-curve tapes**
+"this model predicts soccer." Validation is by operating-curve tapes
 (`tests/_sharp_momentum_tapes.py` + `tests/test_momentum_v2.py:81-132`): null noise stays under a
 false-positive budget; an injected sharp move fires in the correct direction; slow drift is
 quieter than v1; a single outlier never fires; sustained repricing fires after warmup; and v2
 stays quiet on a tape where v1 demonstrably false-positives.
 
-Two tests check important properties: **determinism** (same ticks ⇒ same actions,
-`test_momentum_v2.py:186`) and **no lookahead**. For every k, the tick-k decision on the prefix
+Two tests check important properties: determinism (same ticks ⇒ same actions,
+`test_momentum_v2.py:186`) and no lookahead. For every k, the tick-k decision on the prefix
 `[:k+1]` equals the tick-k decision on the full tape (`test_momentum_v2.py:190-196`). Prefix
 invariance is the precise statement that no decision ever depended on a future tick.
 
 ### 10.5 The detector can only propose
 
-v2's z-scores and `claimed_edge_bps` (`int(round(z*100))`, `momentum.py:427`) are **untrusted UX
-metadata** like any agent's claims. Surfaced in the Inspector's fenced block, never scored
+v2's z-scores and `claimed_edge_bps` (`int(round(z*100))`, `momentum.py:427`) are untrusted UX
+metadata like any agent's claims. Surfaced in the Inspector's fenced block, never scored
 (`test_momentum_v2.py:234-252`). The demo claim is calibrated to what the tests prove: "v2 reduces
 naive-momentum false positives while still catching sustained repricing". Never "this proves
 sharp money" (`momentum.py:208-211`).
@@ -1169,8 +1230,8 @@ v1 remains the default and keeps its agent id (`momentum`); v2 is a separate age
 (`momentum-sharp`) with distinct UI labels (`STRATEGY_LABELS`, `momentum.py:236-242`). The golden
 fixtures pin sealed bytes that include v1's config-hash inputs. Renaming or replacing v1 would
 have invalidated the byte-for-byte baseline that guards the *seal path* during exactly the period
-when the runtime was being rebuilt. Deliberate choice: **the byte-pinned goldens outrank naming
-purity.** The offline demo runs v2 explicitly (`scripts/demo_phase2d.py:45, 58`).
+when the runtime was being rebuilt. Deliberate choice: the byte-pinned goldens outrank naming
+purity. The offline demo runs v2 explicitly (`scripts/demo_phase2d.py:45, 58`).
 
 ---
 
@@ -1178,14 +1239,13 @@ purity.** The offline demo runs v2 explicitly (`scripts/demo_phase2d.py:45, 58`)
 
 ### 11.1 Typed and bounded configurations
 
-A Studio deploy submits a `DeployConfig` (`veridex/deploy/preflight.py:62-148`): template id,
-agent id, strategy family, source/execution mode, market/venue allowlists, policy knobs, window
-config, and all ten v2 detector knobs. Types are enforced at the pydantic wire boundary (a
-non-numeric knob is a 422 before it can be hashed); numeric **bounds** are enforced by the named
-`config` preflight check over an explicit bound table (`_NUMERIC_BOUNDS`,
-`preflight.py:37-54`). E.g. `alpha ∈ (0,1]`, `min_movements ≥ 2`.
+A Studio deploy submits a `DeployConfig` (`veridex/deploy/preflight.py:62-148`). It contains the
+template, agent, strategy, modes, allowlists, policy, window, and ten v2 detector settings. The
+pydantic request model rejects a non-numeric setting with HTTP 422 before hashing. The named
+`config` preflight check enforces numeric bounds from `_NUMERIC_BOUNDS`
+(`preflight.py:37-54`). For example, `alpha ∈ (0,1]` and `min_movements ≥ 2`.
 
-The subtle case is the **cross-field validator**: `lookback ≥ min_movements` for
+The cross-field validator requires `lookback ≥ min_movements` for
 `momentum-sharp` (`preflight.py:197-198`, mirrored in the runner config's model validator,
 `veridex_agent/config.py:89-101`). Both fields can be individually valid while their combination
 cannot work. A lookback window that cannot retain enough samples for `robust-z` to fire produces
@@ -1202,15 +1262,15 @@ disconnected or stale feed, `preflight.py:205-233`), `market_mapped` (required o
 (sane caps; a non-paper deploy with an empty market or venue allowlist is rejected as
 nothing-to-trade, `preflight.py:256-276`).
 
-The route (`veridex/api/deploy.py:269-310`) turns any `ok is False` into a **422 naming every
-failing check**, with the full check list in the response body. On failure: **no instance row is
-persisted and no run starts**. A refused deploy leaves zero state. `config_hash` is pinned only
+The route (`veridex/api/deploy.py:269-310`) turns any `ok is False` into a 422 naming every
+failing check, with the full check list in the response body. On failure: no instance row is
+persisted and no run starts. A refused deploy leaves zero state. `config_hash` is pinned only
 after validation passes (`deploy.py:312-321`).
 
 ### 11.3 Tracked asynchronous deployment
 
 On a passing preflight the route mints `run_id` up front, persists the instance, then launches the
-run as a tracked `asyncio.Task` and **returns immediately**. The response is exactly
+run as a tracked `asyncio.Task` and returns immediately. The response is exactly
 `{instance_id, config_hash, policy_hash, run_id}` (`DeployResponse`, `deploy.py:57-70,
 342-373`); no handles, secrets, or traces cross the wire. The task set lives on `app.state` and is
 cancelled on shutdown via the lifespan hook (`cancel_deploy_tasks`, `deploy.py:376-389`). A
@@ -1220,7 +1280,7 @@ run is never lost to asyncio's GC warning, and an operator can explain why a sub
 
 ### 11.4 The durable AgentInstance
 
-The **store is the source of truth; `app.state` holds only task handles** (`deploy.py:183-186`).
+The store is the source of truth; `app.state` holds only task handles (`deploy.py:183-186`).
 Ordering is persist-then-launch (`deploy.py:336-345`): the durable row exists before the run
 starts, so a deployed instance is never app-state-only and survives a process restart. Loadable
 from a *fresh* store after `app.state` is cleared (exercised by `tests/test_deploy_endpoint.py`;
@@ -1235,7 +1295,7 @@ into the store's CHECK constraint (`deploy_status_values`, `instance.py:66-75`) 
 the database can never drift. A shutdown-cancelled run stays `RUNNING` because it was
 running when the process died (`deploy.py:252-254`).
 
-**`last_failure_reason` is a controlled enum**. `preflight_failed | seal_failed | lane_failed |
+`last_failure_reason` is a controlled enum. `preflight_failed | seal_failed | lane_failed |
 runtime_error` (`DeployFailureReason`, `instance.py:45-63`). Raw tracebacks go to the server log
 only; a framework trace shape can never leak through the durable record or a response
 (`deploy.py:212-265`).
@@ -1254,7 +1314,7 @@ The deploy endpoint calls it (`veridex/api/deploy.py:225-251`), the CLI calls it
 `[VERIFIED] run_id=… manifest_hash=…`), and the SDK/Docker path is the same CLI
 (`docs/deploy-your-own-agent.md`). Agent construction likewise flows through the single
 `build_agent` dispatch (`veridex_agent/config.py:132-164`; the route maps its wire config onto
-`AgentRunConfig` in exactly one place, `deploy.py:111-151`). **There is no separate deploy path.**
+`AgentRunConfig` in exactly one place, `deploy.py:111-151`). There is no separate deploy path.
 This also explains why an earlier defect ("the deploy loop only worked with test-injected
 dependencies") could be fixed once, at the interface: the default app resolves a real replay source
 (the deterministic in-code demo fixture) when no deps are injected (`deploy.py:188-199`), so the
@@ -1262,10 +1322,9 @@ headline Studio flow works in the real app with zero credentials.
 
 ### 11.6 One flow to proof
 
-The deployed run persists to the shared store *under the pre-known `run_id`* at seal time
-(`standalone_run(store=..., run_id=...)`, threaded from `deploy.py:225-251`), so a deployed
-agent's run verifies through **the same `POST /runs/{id}/verify`** as an arena run or a demo run
-(§5.4). There is no separate "deployed verification". One endpoint, one law, one proof shape.
+The system knows the `run_id` before sealing. At seal time,
+`standalone_run(store=..., run_id=...)` saves the run under that ID (`deploy.py:225-251`). A
+deployed run, arena run, and demo run all use `POST /runs/{id}/verify` (§5.4).
 
 ---
 
@@ -1274,128 +1333,48 @@ agent's run verifies through **the same `POST /runs/{id}/verify`** as an arena r
 ### 12.1 The backtest engine is the runtime
 
 There is no external backtest library and no second engine: a backtest is a ReplayPack replayed
-through the **same** `CompetitionRun` the live loop drives (`veridex/backtest/runner.py:1-10`).
-`run_backtest` (`runner.py:38-96`) loads pack ticks through the one normalizer with hash
-verification on (a tampered pack refuses to replay), pins a **deterministic run id from the pack's
-`content_hash` + window id** (`bt_{hash[:12]}_{window_id}`, `runner.py:69-71`. Same pack + same
-window ⇒ the same sealed run, byte-identical across repeats), feeds every decision tick, feeds the
-final tick as the *closing* tick for a `pre_match` window (agents never decide on the close), and
-finalizes.
+through the same `CompetitionRun` the live loop drives (`veridex/backtest/runner.py:1-10`).
+`run_backtest` loads pack ticks through the normalizer with hash checking enabled
+(`runner.py:38-96`). A changed pack does not replay. The pack `content_hash` and window ID set the
+run ID as `bt_{hash[:12]}_{window_id}` (`runner.py:69-71`). The same pack and window therefore
+produce the same sealed bytes. The runner feeds each decision tick, uses the final tick as the
+`pre_match` close, and finalizes. Agents do not act on that closing tick.
 
-The `BacktestReport` (`veridex/backtest/report.py:132-189`) is a **pure projection of the sealed
-run**. It re-reads no venue, no feed, no LLM, so it can never smuggle a fresh trust claim past
-the seal. It carries tamper-evident lineage (pack id + `content_hash` + `run_id` +
-`evidence_hash`), the mode label (§9.1), the scored-CLV distribution (values listed, never
-just a mean), a min-edge threshold-sensitivity sweep, `law_valid_rate` and the unset
-`policy_pass_fail_rate` (§4.5), explicit assumptions (slippage 0, costs 0 on the paper path), and
-`real_executable_edge_bps = None` always. An explicit null on the fake/paper venue, never a
+The `BacktestReport` reads only the sealed run (`veridex/backtest/report.py:132-189`). It does not
+read a venue, feed, or language model. It records the pack ID, `content_hash`, `run_id`,
+`evidence_hash`, mode, and full CLV distribution. It also records the edge threshold sweep,
+`law_valid_rate`, unset `policy_pass_fail_rate`, zero paper slippage and costs, and
+`real_executable_edge_bps = None`. An explicit null on the fake/paper venue, never a
 fabricated number (`report.py:17-20, 169-170`).
 
-### 12.2 The real-data experiment: design
+### 12.2 What the research established
 
-After the synthetic pipeline was proven, Sharp Momentum v2 was pointed at reality exactly once
-(task T22-real; the public account is `README.md:68-81` and `docs/submission.md:47-57`):
+The product keeps null and negative results. It does not turn them into zeroes or omit them from the
+record.
 
-- **Data**: the full real TxLINE odds history for a finished World Cup fixture. **USA v Bosnia,
-  65,156 StablePrice updates spanning ~6 days**. Pulled with one read-only
-  `GET /api/odds/updates/{fixtureId}` call (the endpoint depth documented in
-  `docs/txline-feedback.md:11-14, 21-32`).
-- **Packaging**: a content-hashed ReplayPack via the same `pack_from_session` transform (§2.5).
-- **Protocol**: run Sharp Momentum v2 through the sealed pipeline **once. No tuning, no fixture
-  shopping**. The bounded curated genuine ReplayPack (a 400-record prefix per fixture) is
-  included with TxODDS's confirmation; the full multi-GB raw capture stays local (see
-  `docs/submission.md`). What ships is the pipeline, the fixes, and the sealed-proof
-  discipline.
+| Test | Result | What the result supports |
+|---|---|---|
+| **Sharp Momentum v2 on one finished fixture** | Two totals actions fired after a real market-key fix. Both had a suspended close, so CLV stayed `None`. | The scorer rejects a result when the required close is unavailable. |
+| **Run-001 cumulative drift on 18 fixtures** | The first sample averaged +61.19 bps CLV. A fixed out-of-sample test on two finished fixtures changed to −254 bps on the TxLINE-close measure and was near zero against settled outcomes. | Keep the strategy as a benchmark. Do not promote an edge claim. |
+| **Run-002 venue comparison** | The estimate fell from +607 bps in the lowest probability band to +33 bps in the highest band. The pattern matched a probability-scale difference, not a strategy-specific advantage. | It does not show executable venue edge. The data used estimated mids, not fills. |
+| **Maker Arena R1 on 18 fixtures** | `txline-fair-mm` had 129 bps toxicity loss and `naive-mm` had 172 bps. The difference was 43 bps, with a 34 to 52 bps interval. | It shows a quote-quality difference for this test. It does not show fills or profit. |
+| **Historical maker and taker tests** | The tested taker signal was null. The tested passive maker variants were negative or unresolved under their stated data limits. | Do not claim a repeatable profitable edge from these tests. |
 
-### 12.3 Results
+These tests also found real input and accounting errors. The fixes include the real TxLINE totals
+key, the scored-action confidence count, timestamp units, venue market identity, and external
+settlement checks. The sealed pipeline kept the failed and unavailable results visible.
 
-**(a) 1X2. Zero fires, correctly.** The USA line moved **+907 bps**, but *smoothly*, across
-~1,876 updates. Max robust-z reached **1.13**, below the 2.5 shock gate → the detector never
-fired. That is correct behavior for a *shock* detector. Smooth multi-day drift is exactly what
-the persistence, Page-Hinkley, and z-score checks are built to ignore. This also shows a coverage
-limit: a shock detector does not detect smooth pre-match repricing.
+### 12.3 Research records
 
-**(b) Totals. The run exposed a real bug, then fired on real data.** The clean-family gate
-contained `"OU"`/`"TOTAL"`-style prefixes. But real TxLINE totals arrive as
-`OVERUNDER_PARTICIPANT_GOALS` (§2.3). The synthetic demo tape, which used the literal `"OU"` key,
-had **masked** the gap: real totals were silently ineligible. The fix added the real family to
-`CLEAN_FAMILY_PREFIXES` with an explanation in the comment (`veridex/strategies/momentum.py:213-219`)
-and a regression pinning the real key (`tests/test_momentum_v2.py:211`). After the fix, v2 fired
-**twice on real data** (z = 3.43 and 2.51). But on **O/U 0.5**, a near-certain "will there be ≥1
-goal" line. A genuine detection, and a market-selection lesson the strategy owns: degenerate
-near-certain lines can dominate a shock detector's attention.
+The detailed methods, fixture counts, confidence limits, and open questions live in these records:
 
-**(c) Scoring. The law refused to fabricate a close.** The O/U 0.5 line's closing state was
-**suspended**. Near-certain markets suspend pricing before the close, so no priced closing value
-exists (behavior documented, with the ask that TxLINE document it too, in
-`docs/txline-feedback.md:55-64`). `recompute`'s closing validation returned `closing_suspended`
-(`veridex/law/recompute.py:86-99, 147-149`), scoring both fires **invalid** rather than imputing a
-last-known price. The result was **avg CLV = None, 0 scored picks, confidence "low"**. The sealed
-run still verifies end-to-end.
+- [Research decision log](research-journey.md)
+- [Market-making research findings](mm-research-findings.md)
+- [TxLINE integration feedback](txline-feedback.md)
+- [Submission account](submission.md)
 
-The zero-scored-pick shape also exposed the **confidence-counting bug**. The tier keyed off
-law-valid decisions (which include WAITs), so an abstention-heavy run read "high". Fixed on both
-the leaderboard and report interfaces the same day (§4.5).
-
-### 12.4 Why the null result matters
-
-The system did not invent a closing price or count WAIT actions as scored samples. The run found two
-bugs. We fixed them, ran the pipeline once more, and reported zero scored picks. This result shows
-that the scoring code can reject its own agent's claims when the required data is unavailable.
-
-### 12.5 The predeclared strategy roadmap
-
-The roadmap falls out of the run and is **predeclared, not retrofitted** (tracked as explicit
-follow-on tasks; also in `README.md:232-238`):
-
-1. A **cumulative-drift template** (`CumulativeDriftAgent`) for smooth multi-day repricing. The
-   coverage gap (a) exposed.
-2. A **market-quality eligibility filter** excluding degenerate near-certain lines. The
-   market-selection lesson (b) exposed.
-3. **Predeclared in-play evaluation windows**. So in-running evaluation is committed before the
-   data is seen, the same discipline as everything else.
-
-Each will use sealed runs and recomputed CLV. A null result will remain in the report.
-
-### 12.6 Run-001 and Run-002: 18-fixture strategy results
-
-The project then ran the section 12.5 tests. The research record, documentation, and UI use the
-same result labels.
-
-**Run-001. Candidate evidence level-1 CLV signal.** Across **18 finished World Cup fixtures** (market-quality-filtered
-eligible universe, pre-kickoff decisions, CLV vs the CON-040 kickoff close), the `CumulativeDriftAgent`
-averaged **+61.19 bps CLV** and **beat all three acting deterministic baselines** on this sample
-(favorite +4.61, threshold-move −126.5, seeded-random −341.67; concentration
-`top_match_share_of_net_pct = 27.2%`, 10/18 fixtures net-positive). This is a **candidate CLV signal,
-not proven executable profitable edge**: evidence level-1 CLV against the sharp TxLINE close (no venue leg, no fills),
-effective *n* ≈ 18 fixtures (the ~19.7k drift picks are autocorrelated intra-match), so it is
-*directional evidence, not a statistical proof.* One promotion test used a frozen OU-only policy
-on **out-of-sample (OOS)** data. It did **not** reproduce the result: on the circular TxLINE-close metric, the sign changed
-hard negative (in-sample +162 → OOS −254 bps, fixture-clustered) and on **independent settled outcomes**
-it was **NULL** (≈0), at only **N=2 effective fixtures** (the ~800 OU picks collapse to two match totals),
-so it is kept as a benchmark, not a promoted edge. The runner
-self-verifies against a pre-run stamp and
-reproduced the committed eligible-universe hash exactly (`universe_verified: True`).
-
-**Run-002: evidence level-2 estimated venue result.** Priced against a time-aligned Polymarket
-1X2 mid under a 15-minute bounded-staleness bound (self-verified `COVERAGE_ARTIFACT_HASH` +
-`VENUE_SOURCE_ID`), the path matched **94.7% of drift's in-scope 1X2 decisions** (37,218 / 39,290;
-denominator scoped by market family, so legit-unmatched 1X2 decisions still count *against* coverage).
-The estimated edge was a near-perfect **monotonic longshot ramp**. **+607 bps** (0–20% prob) → +304 →
-+90 → +63 → **+33 bps** (80–100% prob). The fingerprint of a favorite-longshot / de-margin-scale
-divergence, **not** strategy-specific dislocation. Across the haircut ladder the mid/favorite bands go
-negative (−60/−87/−117 bps), so the "survives 300 bps" headline is longshot-driven only. Conclusion:
-**Run-002 did NOT demonstrate executable venue edge.** These are estimated **mids, not fills**;
-`real_executable_edge_bps = None`; no profit and no fillability claim. Two real-data integration bugs
-(a ts-units misdiagnosis and a market-identity keying gap) were found and fixed between the milestone
-gate and this run. The synthetic C-path tests passed because they fabricated matching keys on both
-ends of the interface; only the real run exercised the correspondence.
-
-**C/P2. Polymarket longshot-divergence falsification (future work, not implemented):** all-outcome
-Polymarket normalization (the decisive test. If the ramp collapses, much of it was a scale artifact);
-measure divergence over *all* matched decisions, not only drift's picks; a later-price convergence
-test; bid, ask, and depth instead of midpoint prices; and a larger fixture sample. The current
-evidence level-2 result is *not demonstrated*.
+This document keeps the implementation design in the main reading path. The research records keep
+the experiment history and the evidence limits.
 
 ---
 
@@ -1403,40 +1382,38 @@ evidence level-2 result is *not demonstrated*.
 
 ### 13.1 Contracts-first wire types and adapters
 
-The API client (`apps/web/lib/api.ts:1-16`) binds a **frozen wire contract** (`lib/wire.ts`,
-mirrored from the backend contract file) and maps it to screen view-models. The header states the
-boundary: **the frontend never reimplements law/scoring/checks**. Verify is an authoritative
-backend recompute the client only relays. Trust-critical mappings are exhaustively unit-tested
-(all 7 lowercase checks preserved with real statuses and no CLV in checks; the WD-7 confidence
-fields preserved on leaderboard rows; wire `verified` + checks preserved onto the verify
-view-model), and **representational gaps are declared in a comment** rather than silently filled.
+The API client (`apps/web/lib/api.ts:1-16`) reads the fixed contract in `lib/wire.ts` and maps it to
+screen data. The frontend does not recalculate laws, scores, or checks. Tests confirm that all
+seven check states remain intact, CLV stays outside checks, leaderboard confidence fields remain,
+and verification fields reach the screen model. Comments identify contract fields that the screen
+cannot represent.
 Fields that the frozen contract does not carry stay at their defaults or come from their actual sources.
 
 The WebSocket client (`apps/web/lib/ws.ts:1-20`) consumes the canonical event log only (ops
 telemetry is a separate channel and never enters the projection), normalizes the real
-`CompetitionEvent` wire frame, and **never silently drops**: a sequence gap or slow-client buffer
-overflow emits a gap notice and disconnects so the cockpit resyncs from the persisted log.
+`CompetitionEvent` wire frame. A sequence gap or slow-client buffer overflow emits a gap notice
+and disconnects so the cockpit reloads the saved log.
 
 ### 13.2 Display rules for unavailable data
 
-- **Unsupported fields do not render.** Missing optional telemetry renders as unavailable, not a fabricated
+- Unsupported fields do not render. Missing optional telemetry renders as unavailable, not a fabricated
   value (`veridex/runtime/runtime_events.py:35`).
-- **Replay is never dressed as live**. Mode labels come from the total ladder (§9.1) and the
+- Replay is never dressed as live. Mode labels come from the total ladder (§9.1) and the
   glossary distinguishes source vs execution mode (`apps/web/lib/glossary.ts:33-40`).
-- **The "Config pinned ✓" affordance deliberately computes NO client-side hash.** Real hashes come
+- The "Config pinned ✓" affordance deliberately computes NO client-side hash. Real hashes come
   only from the backend at deploy/seal time; a client-computed digest would be a fake proof
   affordance. The Studio and competition-create screens render the words "Config pinned ✓" with a
-  frozen-at-create caption and the tests assert **no 0x-prefixed digest may ever appear** there
+  frozen-at-create caption and the tests assert no 0x-prefixed digest may ever appear there
   (`apps/web/components/screens/StudioScreen.test.tsx:136-152`,
   `CreateCompetitionScreen.test.tsx:107-113`; glossary entry `config_pinned`,
   `glossary.ts:49-52`: "post-run hashes live on the Proof Card").
 
 ### 13.3 The untrusted-LLM fence in the Inspector
 
-The Decision Inspector renders the agent's proposal beside the law's recompute, with the agent's
-`reason`/`confidence`/`claimed_edge_bps` extracted into an explicitly-named
-`untrusted_llm_metadata` block by the backend (`veridex/api/router.py:600-612`) and fenced in the
-UI as `NOT AN INPUT TO SCORE`. Two columns separate what the model said from what the law computed.
+The Decision Inspector puts the proposal beside the recalculated result. The backend puts
+`reason`, `confidence`, and `claimed_edge_bps` in `untrusted_llm_metadata`
+(`veridex/api/router.py:1020-1094`). The UI labels that block `NOT AN INPUT TO SCORE`. Separate
+columns show the model output and the law result.
 
 ### 13.4 Edge display rule and shared glossary
 
@@ -1449,9 +1426,9 @@ resolves to one pinned definition.
 ### 13.5 Shared design tokens
 
 The design system is single-source tokens with build-enforced conformance. No raw hex in
-components (token-conformance tests live in `apps/web/__tests__/token-conformance.test.ts`; the
-README's quality section records ~420 frontend tests, `README.md:306-310`). This is a smaller
-sibling of the same idea as everywhere else: one source of truth, drift caught by machine.
+components. Token-conformance tests enforce this rule in
+`apps/web/__tests__/token-conformance.test.ts`. This is the same pattern used throughout the
+product: one source defines the rule, and a test detects drift.
 
 ---
 
@@ -1484,9 +1461,9 @@ agent output cannot change these rules.
 
 Trust-bearing modules were built test-first: the failing test exists before the behavior (visible
 in module docstrings that name their driving tests, e.g. `runtime/evidence.py:3-4`,
-`law/recompute.py:1`). The suite is fully offline. Every network interface is injectable (streams,
-close fetches, book clients, RPC clients, anchor functions), so 1,007 tests run with zero
-credentials and zero I/O.
+`law/recompute.py:1`). Most tests use injected streams, close fetches, book clients, RPC clients,
+and anchor functions. They need no provider credentials or network access. Database behavior tests
+use the local PostgreSQL database described at the start of this document.
 
 ### 15.2 The golden byte-for-byte suite
 
@@ -1506,17 +1483,17 @@ unexpected execution modes with fully-armed deps still never arm
 
 ### 15.4 Source and boundary tests
 
-- **Trust-path import audit**. AST-walks the seven trust targets for LLM SDK imports, asserting
+- Trust-path import audit. AST-walks the seven trust targets for LLM SDK imports, asserting
   each target *exists* first so a deleted directory fails closed instead of passing vacuously
   (`checks/build.py:92-113`).
-- **Single-authority source grep**. The runner's source may not contain `.allows(` or
+- Single-authority source grep. The runner's source may not contain `.allows(` or
   `circuit_open` (`tests/test_policy_gate.py:155-165`).
-- **Causal inertness**. Dry-run vs paper over identical inputs: byte-identical scores and
+- Causal inertness. Dry-run vs paper over identical inputs: byte-identical scores and
   evidence blocks (`tests/test_standalone_run.py:220-256`); proof-card skill block identical with
   and without fills (`tests/test_execution_integration.py:165`).
-- **No-lookahead prefix invariance**. Every prefix decision equals the full-tape decision
+- No-lookahead prefix invariance. Every prefix decision equals the full-tape decision
   (`tests/test_momentum_v2.py:190-196`).
-- **Persist-then-broadcast ordering**. Asserted per event
+- Persist-then-broadcast ordering. Asserted per event
   (`tests/test_evidence_broadcast.py:134`).
 
 ### 15.5 Errors found during review
@@ -1524,15 +1501,15 @@ unexpected execution modes with fully-armed deps still never arm
 Every task had a requirements review and a code review. Independent reviewers also tried to find
 errors at release points. They found these errors before deployment:
 
-1. **The fabricated neg-risk preflight pass**. A boolean the client couldn't actually back;
+1. The fabricated neg-risk preflight pass. A boolean the client couldn't actually back;
    fixed to tri-state `ok=None` operator-verify (§8.5).
-2. **The away side↔token swap**. An away bet mapped to the away-loses token; caught while the
+2. The away side↔token swap. An away bet mapped to the away-loses token; caught while the
    live path was unwired (§8.4).
-3. **The confidence overclaim**. WAIT abstentions counted as CLV sample (§4.5).
-4. **A deploy loop that only worked with test-injected dependencies**. The default app had no
+3. The confidence overclaim. WAIT abstentions counted as CLV sample (§4.5).
+4. A deploy loop that only worked with test-injected dependencies. The default app had no
    real replay source; fixed at the single interface so the Studio flow works with zero
    credentials (§11.5).
-5. **A false-green environment break**. A run that reads green because its environment silently
+5. A false-green environment break. A run that reads green because its environment silently
    changed under it is the same overclaim class; the golden generator's own determinism self-check
    (`tests/golden/generate_golden.py:127-135`) and env-independent fixtures
    (`generate_golden.py:31-34`) exist for exactly this reason.
@@ -1543,8 +1520,7 @@ Each fix has a regression test. Most also have a source comment that explains th
 
 ## 16. Design-decision ledger
 
-Every consequential decision, the alternative rejected, and why. This is the interview cheat
-sheet.
+This table records each major design choice, the rejected option, and the reason.
 
 | Decision | Alternative rejected | Why |
 |---|---|---|
@@ -1565,7 +1541,7 @@ sheet.
 | Controlled failure-reason enum (§11.4) | Persist raw tracebacks | Trace shapes leak stack internals through durable records and responses; the enum bounds the interface, logs keep the detail |
 | Label-set decoupling in the resolver (§8.4) | One shared side/outcome vocabulary | The overlap held a real money-inverting bug; two meanings get two vocabularies |
 | Provenance travels with numbers (§7.5) | A provenance page/footnote | A metric quoted apart from its provenance is an overclaim waiting to happen; the caveat rides inline on every interface, and unmarked never reads as real |
-| Law refuses suspended/missing closes (§4.1, §12.3c) | Impute last-known price | An imputed close creates a false score; `closing_suspended` and `closing_missing` record the cause, and pending is not zero |
+| Law refuses suspended/missing closes (§4.1, §12.2) | Impute last-known price | An imputed close creates a false score; `closing_suspended` and `closing_missing` record the cause, and pending is not zero |
 | Window config sealed into evidence (§3.2) | Trust row labels | Score rows aren't hashed; sealing `{end_rule, horizon, end_ts}` lets the verifier re-derive `pending_horizon` and closes the relabel evasion |
 | Persist-before-broadcast (§3.5) | Broadcast-then-persist (lower latency) | A spectator must never see an event that isn't durable; a crash can't strand claims that were shown but never sealed |
 | One runner interface for deploy/CLI/SDK (§11.5) | A separate deploy runner | Parallel paths drift; one interface meant the injected-deps-only bug was fixable once, everywhere |
@@ -1576,160 +1552,7 @@ sheet.
 
 ---
 
-## 17. Technical interview questions
-
-These answers include source references.
-
-**Q1. Sharp Momentum v2 made zero picks on real data. Why should we care?**
-The null result shows that the verification path works. On real data, the platform (a) correctly declined to fire a
-shock detector on smooth drift (max z 1.13 vs a 2.5 gate), (b) exposed and fixed two real bugs (a
-market-family gap and a confidence overclaim), and (c) refused to fabricate a closing price for a
-suspended line, which gave zero scored picks. The sealed run still verifies. See section 12.
-
-**Q2. Couldn't the agent just lie about its edge?**
-It can, but the claim cannot change the score. `claimed_edge_bps` is read from the action parameters only to be
-recorded as untrusted metadata (`law/recompute.py:155-157`); the scored CLV comes from the law's
-recompute over sealed market snapshots. The UI fences the claim as `NOT AN INPUT TO SCORE`
-(§13.3). The claim path and score path are separate. A static source check confirms that the
-contain zero LLM SDK imports, fail-closed if a trust directory goes missing (§5.2).
-
-**Q3. What stops YOU from tampering with the leaderboard?**
-The verify endpoint recomputes everything fresh from sealed bytes. It never echoes stored scores
-(`verifier/recompute.py:171-233`). Tamper a sealed event → `evidence_integrity` fails. Tamper a
-score row (not hashed) → `metrics_recomputed` re-runs the law from the sealed snapshots and
-catches the difference, including coordinated changes and false labels (§5.2). The
-manifest hash is anchored on Solana, so even the operator can't rewrite history the anchor
-already committed to. We tampered on purpose in the suite to prove each of these fails.
-
-**Q4. Why is the anchor only a Memo on devnet?**
-The anchor provides a public timestamped commitment to the manifest hash. A Memo
-does exactly that, and the payload is verbatim the 64-hex manifest hash (`chain/anchor.py:45-50`).
-The project used devnet for the hackathon. The anchor status reports this as
-`not_applicable` or `pending` offline, with severity `info`. Mainnet anchoring is listed as
-next scope, not claimed. What matters is the binding chain: sealed prefix → evidence hash →
-manifest (+ per-domain Merkle root-forest) → anchored hash. Every link recomputable (§5.3).
-
-**Q5. What's actually live vs simulated?**
-Precisely labeled, by a total function that raises on unmapped pairs (§9.1). Really live today:
-TxLINE auth (including the real on-chain devnet subscribe tx), the SSE odds stream, the full
-odds-history fetch, the Polymarket Gamma resolution and CLOB order-book reads, and Solana devnet
-anchoring. Simulated/offline: the demo tape (self-labeled synthetic on every interface), dry-run
-receipts (labeled `dry_run`), the Fake venue. Built-but-never-exercised-with-money: the Polymarket
-write path (§9.5). Designed-not-wired: custody/payouts (the UI says so).
-
-**Q6. Has real money been traded?**
-No. The write path is built, reviewed, and has two independent locks. A human operator must start the
-first 1-share FAK smoke is deliberately a human operator's step with deliberate friction
-(env-gated script, on-chain approvals, explicit operator confirmations feeding `live_ready`).
-Nothing in the repo places a real order on its own, and no HTTP path can arm one (§9.3, §9.5,
-`docs/operator-runbook.md`).
-
-**Q7. Why decimal odds as the internal unit?**
-The trust core computes EV as `p·price − 1`, which requires decimal odds; policy and the UI read
-the same unit. Venues price natively (Polymarket in share prices `q`), so the adapter converts
-exactly once at the boundary and keeps the native value as an audit field. Structurally, in the
-type (`Quote.price` vs `Quote.native_price`). A unit mix-up at the money path is the kind of bug
-you make unrepresentable, not unlikely (§7.1).
-
-**Q8. How is this production-ready if custody isn't wired?**
-The proof and verification layer is implemented and can fail on changed data. The execution safety
-layer is implemented through the operator gate. Custody, called Prize Vault in the UI, is designed
-but not connected. The UI marks it as unavailable. The system uses safe defaults, recorded fallback
-reasons, fixed error codes, and saved deployment records (§11, §14).
-
-**Q9. Why should two agents' CLV be comparable at all?**
-The runtime gives them identical inputs: one run, with all agents deciding on
-the same frozen snapshot per tick, scored against the same per-market closing snapshot computed
-once and shared (§3.1). CLV is measured inside one de-margined probability space (TxLINE
-StablePrice), so bookmaker margin doesn't contaminate the comparison (§2.4). Within a run, the
-remaining differences are the strategies.
-
-**Q10. What happens when TxLINE data is stale, gapped, or a close is suspended?**
-Each case has an explicit result. A stale feed causes an operations alert and a failed deployment
-check (§2.7, §11.2). After a stream gap or interruption, the runner finalizes the partial run and
-records the cause in operations data. It keeps sealed work and does not relabel it as true CLV
-(§3.4). Suspended/missing close: the law refuses to score (`closing_suspended`), the row is
-invalid, and the run still verifies. Demonstrated on real data (§12.3c). Recorder gaps are
-explicit `gap` lines, never a silent splice (§2.5).
-
-**Q11. Why not tune the detector until it fires on that fixture?**
-Because that is precisely the fraud Veridex exists to prevent. Fitting the strategy to the
-evaluation data and presenting the result as skill. The protocol was one run, no tuning, no
-fixture shopping; the config that ran is pinned by hash; and the roadmap the result motivates is
-predeclared so future evaluation can't be retrofitted either (§12.2, §12.5). A tuned fire on one
-known fixture would carry zero information about the next one.
-
-**Q12. What breaks if I redeploy the same config?**
-The same submitted configuration yields the same `config_hash`
-(canonical serialization, `deploy/preflight.py:115-125`); each deploy mints a fresh instance and
-`run_id`, and identical inputs produce identical evidence bytes (§5.1). A backtest of the same
-pack + window even pins the same run id (§12.1). Determinism is what makes "re-run it and check"
-a real verification move.
-
-**Q13. The LLM is in the loop somewhere. How do I know it never touches scoring?**
-Three ways. Statically: the import audit forbids any LLM SDK in law/scoring/leaderboard/verifier/
-checks/ingest/policy, and runs both as tests and as the live `llm_boundary` check that fails
-closed if a trust directory is missing (§5.2). Structurally: the LLM's outputs enter only as a
-constrained `AgentAction`, and its claims sit in a separate untrusted block (§4.1). Dynamically:
-`metrics_recomputed` re-derives every displayed number from sealed evidence, so even a compromised
-write path gets caught at verify time (§5.2).
-
-**Q14. Your leaderboard could still be gamed by abstaining a lot, no?**
-No. WAITs are excluded from CLV means (never counted as 0), so abstention doesn't inflate CLV;
-zero-scored agents rank last (`avg_clv_bps=None` sorts after any number); and after the
-confidence fix, abstentions can't even dress up the confidence tier. It keys off scored picks
-(§4.2, §4.5). `valid_pct` and `valid_count` report law acceptance as a separate
-metric.
-
-**Q15. What's a "window CLV" and why should I trust it less?**
-Window CLV uses a weaker reference than true CLV. True CLV needs the real closing line, which only a
-`pre_match` window (with a complete reconstructed close) has. Any other window closes on the
-in-play line at window end, so its value is measured against a *different* reference. It's named
-`window_clv_bps`, physically replaces `clv_bps` on the row, aggregates separately, and never
-enters the rank axis (§3.2, §4.4). The separate field name prevents a window value from appearing
-as true closing-line CLV.
-
-**Q16. Why Polymarket, and why is the client vendored?**
-Polymarket is a liquid venue with an API and World Cup markets. The read path was checked against
-the live market structure (§8.3). The CLOB client is vendored, pinned, and MIT-licensed. Its source
-is documented in `veridex/venues/_vendor/README.md`. The order path uses the reviewed copy in this
-repository instead of a package version that can change.
-
-**Q17. What does `verified: true` mean, and what does it not mean?**
-It means: the recomputed evidence hash over the sealed prefix matches the sealed hash. The
-record wasn't altered. It does *not* by itself mean every check passed: the per-check block
-carries the full verdict, and the UI renders "⚠ NOT fully verified" when a blocking check fails
-with an intact seal. It never means "this strategy is profitable". Checks certify the record,
-metrics rank performance, and the two never mix (§5.4, §14 row 1).
-
-**Q18. If the venue lies about a fill, what happens?**
-The receipt path is built to minimize trust in labels: fills are reconciled from the matched-size
-*number* first (a positive match is a fill regardless of the status string), unknown states map to
-`UNRESOLVED`, and an UNRESOLVED live receipt counts as an executed failure that moves the
-circuit breaker (§8.1, §8.2). Venue receipts cannot change a score. A false receipt
-could at worst mislabel execution telemetry, never a score (§5.5).
-
-**Q19. Why is the demo synthetic? Is that cherry-picking?**
-The demo's job is to demonstrate the *pipeline* deterministically offline, and it says so on
-every machine-readable interface: the pack self-declares `synthetic: true`, the caveat rides inline
-with every CLV number, and an unmarked pack degrades to "unknown-provenance" rather than reading
-as real (§7.5). The real-data result, including its zero scored picks, is published separately
-(§12). Cherry-picking is presenting the synthetic number as a real edge; the system makes that
-structurally hard to do even by accident.
-
-**Q20. What would it take for an insider to fake a winning run end-to-end?**
-They would have to: forge sealed events whose recomputed hash matches (break SHA-256 or reseal),
-make the law calculate the fake numbers from those events by creating a consistent false market
-history, and keep the manifest and root forest consistent. For an anchored run, they must do this
-before the Memo transaction. A third party can then run `/runs/{id}/verify` against the published
-evidence. An insider who controls ingestion before sealing can still supply false inputs. The
-TxLINE validation endpoint
-(per-message Merkle proofs against TxLINE's own anchored root, `ingest/txline_client.py:107-132`)
-can check the source of each message. Full input authentication remains future work.
-
----
-
-## 18. Glossary
+## 17. Glossary
 
 | Term | Definition |
 |---|---|

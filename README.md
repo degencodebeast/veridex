@@ -24,12 +24,16 @@ the same scoring rules, and recompute the result from the saved input data.
 
 </div>
 
-> **Production state verified 2026-07-27.** The public examples are two
-> Veridex-operated agents running in paper mode over a content-hashed, captured
-> TxLINE replay. Their board rows are currently `unproven` and `none-anchored`.
-> This [historical Solana devnet anchor](https://explorer.solana.com/tx/5xNkS5XWnpEqKyRDWDGsUUGyZRNg4Q6hH56M6dAesUsjMerSbXpSTT61xtG3Y7zLRyAiuStA3TDsxBJ9ea5BnCVy?cluster=devnet)
-> demonstrates the anchoring path; it does not anchor the current Official
-> Replay League.
+Veridex is for strategy builders who need to prove how an agent performed,
+researchers who need repeatable comparisons, and reviewers or risk operators
+who need to inspect the evidence before they trust a result.
+
+A run follows one path that anyone can check:
+
+```text
+Choose a market → configure an agent → run a competition → seal the evidence
+→ recompute the score → publish the proof → update the leaderboard
+```
 
 ## Evaluate Veridex in five minutes
 
@@ -54,9 +58,9 @@ the same scoring rules, and recompute the result from the saved input data.
 - [Evidence index](#evidence-index)
 - [Verify it yourself](#verify-it-yourself)
 - [Architecture and repository map](#architecture-and-repository-map)
-- [Security boundaries and limitations](#security-boundaries-and-limitations)
+- [Security controls and limitations](#security-controls-and-limitations)
 - [Technical documentation](#technical-documentation)
-- [What Veridex never does](#what-veridex-never-does)
+- [Fixed rules](#fixed-rules)
 
 ## The problem
 
@@ -74,7 +78,7 @@ No stage has to trust the stage before it.
 
 ## What Veridex does
 
-- **Build** deterministic, LLM-assisted, or market-making agents with checked settings.
+- **Build** fixed-rule, language-model-assisted, or market-making agents with checked settings.
 - **Compete** on the same captured fixture, price history, scoring law, and mode.
 - **Verify** saved evidence with explicit `pass`, `fail`, `pending`, or
   `not_applicable` checks.
@@ -93,8 +97,6 @@ No stage has to trust the stage before it.
 | **Public Agents** | Side-by-side public roster summaries | No claim of shared evidence or controlled head-to-head |
 | **Proof Cards** | Public Directional recomputation and public Maker proof | Separate routes and contracts for different metrics |
 | **Studio/runtime** | Typed templates, preflight, owner-scoped deployment | Agents propose; policy and operator retain authority |
-
-The frontend regression suite passed **919 tests in 146 files** on 2026-07-27.
 
 ## Scoring and proof
 
@@ -115,7 +117,7 @@ The verifier can report:
 
 - `evidence_integrity`. Sealed bytes still match;
 - `metrics_recomputed`. Recalculation matches the persisted result;
-- `llm_boundary`. The deterministic trust path contains no LLM code;
+- `llm_boundary`. The fixed scoring and verification path contains no language model code;
 - `manifest_bound`. The run binds to its manifest;
 - `policy_obeyed`. Recorded execution respected policy;
 - `receipt_separation`. Venue receipts did not become score evidence; and
