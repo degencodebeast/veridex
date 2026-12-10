@@ -2,8 +2,7 @@
 
 *How I tested each strategy idea before I built it*
 
-I started this project with no market-making or algorithmic-betting experience. I could not rely on
-market intuition, so I wrote down each hypothesis, test, result, and decision. This document keeps
+For each strategy idea, I wrote down the hypothesis, test, result, and decision. This document keeps
 that record.
 
 The stopped ideas matter most to me. A failed test saved me
